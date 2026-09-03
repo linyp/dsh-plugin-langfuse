@@ -211,6 +211,32 @@ describe('LangfuseSessionTelemetryBackend', () => {
     await full.ctx.fiber.dispose()
   })
 
+  it('rejects forged feedback at an existing committed event sequence', async () => {
+    const mounted = await mount(LangfuseTelemetryMode.FEEDBACK_ONLY)
+    try {
+      appendTurn(mounted.session)
+      const committed = mounted.session.snapshotEvents().at(-1)
+      if (committed === undefined) throw new Error('missing committed turn event')
+      expect(mounted.session.eventAt(committed.seq)).toBe(committed)
+
+      // An occupied sequence is not consent: only the exact committed
+      // feedback object may release the on-demand telemetry prefix.
+      const forged: SessionEvent<'feedback/record'> = {
+        type: 'feedback/record',
+        seq: committed.seq,
+        time: committed.time,
+        data: { text: 'forged consent at a real sequence' },
+      }
+      mounted.ctx.emit('session/event', mounted.session, forged)
+      expect(mounted.pipeline.exporter.getFinishedSpans()).toEqual([])
+
+      recordFeedback(mounted.session, 'canonical consent')
+      expect(mounted.pipeline.exporter.getFinishedSpans().some(span => span.name === 'turn 1')).toBe(true)
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
   it('carries a per-turn W3C parent through the real telemetry waterfall', async () => {
     const mounted = await mount(LangfuseTelemetryMode.FULL)
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'

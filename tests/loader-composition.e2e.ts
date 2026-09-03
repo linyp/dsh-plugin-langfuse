@@ -122,6 +122,9 @@ describe('dsh-plugin-langfuse REAL composition', () => {
         expect(attr(turn, 'dsh.trace.deterministic_id')).toEqual({ stringValue: turn.traceId })
         expect(attr(turn, 'dsh.trace.logical_root')).toEqual({ boolValue: true })
         expect(attr(turn, 'langfuse.internal.is_app_root')).toEqual({ boolValue: true })
+        expect(attr(turn, 'langfuse.trace.name')).toEqual({
+          stringValue: 'prove the langfuse trace export · turn 1',
+        })
 
         // The fixture forks a real child session after the parent turn. Its
         // new turn is a separate trace linked to the completed parent root.

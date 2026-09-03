@@ -46,8 +46,8 @@
       # Export promptly so the driver's dispose drains a short queue.
       scheduledDelayMillis: 100
 
-- id: agent-spine
-  name: '@deepseek-ai/dsh-agent-spine-demo'
+- id: agent-loop
+  name: './agent-loop.ts'
   config:
     agents:
       - id: main
@@ -57,7 +57,6 @@
         model: !!js process.env.LANGFUSE_E2E_COST_MODEL ?? 'deepseek-v4-flash'
         cwd: !!js process.cwd()
     persona: 'Test the dsh-plugin-langfuse backend against Langfuse cloud.'
-    workspaceContext: false
 
 - id: persistence
   name: '@deepseek-ai/dsh-session-persistence-jsonl'

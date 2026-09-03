@@ -212,6 +212,7 @@ DeepSeek Harness is in developer preview with no compatibility promises; this pl
 | 0.4.x | 0.1.0-rc.8 |
 | 0.5.0 | 0.1.0-rc.8 |
 | 0.5.1 | 0.1.1-rc.1 |
+| 0.5.2 | 0.1.2-rc.1 |
 
 The separate **Upstream compatibility canary** workflow resolves every `@deepseek-ai/*` dependency to its newest published version. Pull requests and `main` pushes are advisory; the weekly schedule and manual dispatch are strict and run typecheck, unit tests, build, REAL-composition e2e, and package smoke. Failed runs retain the resolved manifest and lockfile for reproduction.
 

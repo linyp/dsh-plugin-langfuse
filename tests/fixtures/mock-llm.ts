@@ -9,7 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import {
-  CallId,
+  ToolCallId,
   LlmAdapter,
   ReasoningEffortId,
   type GenerateOptions,
@@ -37,8 +37,8 @@ class LangfuseMockAdapter extends LlmAdapter {
     if (toolResult === undefined) {
       const args = JSON.stringify({ command: 'printf LANGFUSE_TOOL_ROUND_TRIP', description: 'Prove the tool round trip.' })
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-      yield { type: 'tool-call-delta', index: 0, id: CallId('langfuse-e2e-call'), name: 'bash', argumentsDelta: args }
-      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: CallId('langfuse-e2e-call'), name: 'bash', arguments: args } }
+      yield { type: 'tool-call-delta', index: 0, id: ToolCallId('langfuse-e2e-call'), name: 'bash', argumentsDelta: args }
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('langfuse-e2e-call'), name: 'bash', arguments: args } }
       yield { type: 'usage', usage: { inputTokens: 11, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 3 } }
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return

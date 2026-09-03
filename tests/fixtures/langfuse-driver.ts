@@ -13,7 +13,7 @@ import { once } from 'node:events'
 import { boot, resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
 import { runFixtureTurn } from '@deepseek-ai/dsh-loader-smoke'
 import { recordFeedback } from '@deepseek-ai/dsh-command-feedback'
-import { CallId, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 
 const configPath = process.argv[2]
 if (configPath === undefined) throw new Error('langfuse driver requires a config path')
@@ -126,7 +126,7 @@ try {
     step: 1,
     retry: 1,
   })
-  const callId = CallId('langfuse-e2e-diagnostic-call')
+  const callId = ToolCallId('langfuse-e2e-diagnostic-call')
   appendChildEvent('tool/call', {
     turn: 2,
     step: 1,
