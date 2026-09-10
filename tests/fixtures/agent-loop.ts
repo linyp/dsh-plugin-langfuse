@@ -8,7 +8,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import AgentLoop, { type Config as AgentLoopConfig } from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import * as ShellEnv from '@deepseek-ai/dsh-shell-env'
 import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
@@ -23,9 +22,8 @@ export interface Config {
 
 /** Mount the core loop and foreground bash tool under the Loader-owned context. */
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  await ctx.plugin(SessionProjectionRegistry)
   await mountAgentLoopTestDependencies(ctx, {
-    systemPrompt: { persona: config.persona ?? '' },
+    systemPrompt: { personaPrefix: config.persona ?? '' },
   })
   await ctx.plugin(SessionTitleService, {
     fallbackMaxWords: 5,

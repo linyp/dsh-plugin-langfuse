@@ -2,9 +2,9 @@
  * Upstream canary: rewrite every `@deepseek-ai/*` dependency to its newest
  * published version (highest semver, prereleases included) and drop the
  * lockfile so the following `npm install` resolves the whole tree against
- * that upstream state. The npm `latest` dist-tag on these packages trails
- * behind their rc line (rc releases ship under `next`), so `@latest` would
- * test an old build; the `versions` array is the authority.
+ * that upstream state. The npm `latest` dist-tag can trail prereleases,
+ * so the `versions` array is the authority rather than assuming a dist-tag
+ * always names the newest published candidate.
  */
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

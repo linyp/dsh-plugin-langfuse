@@ -24,7 +24,7 @@ try {
   const sessionIds = sessions.map((session: { id: string }) => session.id)
   if (sessionIds.length === 0) throw new Error('langfuse cloud driver saw no session after the fixture turn')
   const feedbackText = `dsh-plugin-langfuse cloud e2e ${Date.now()}`
-  recordFeedback(sessions[0]!, feedbackText)
+  recordFeedback(sessions[0]!, { text: feedbackText })
   const parent = sessions[0]!
   const compactionId = `cloud-compaction-${Date.now()}`
   const compactionSummary = `cloud compaction summary ${compactionId}`

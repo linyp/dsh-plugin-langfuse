@@ -53,7 +53,7 @@ try {
   await runFixtureTurn(ctx, { task: 'prove the langfuse trace export' })
   const session = ctx.get('sessions')?.list()[0]
   if (session === undefined) throw new Error('langfuse driver saw no session after the fixture turn')
-  recordFeedback(session, 'e2e feedback score')
+  recordFeedback(session, { text: 'e2e feedback score' })
   // Exercise the merge-extensible session vocabulary without taking a direct
   // dependency on the compaction plugin's release-candidate peer graph.
   const appendExtensionEvent = session.append.bind(session) as unknown as (type: string, data: unknown, options?: unknown) => void

@@ -61,11 +61,11 @@ bundle 层和环境变量都在启动时读取：安装后必须重启已在运�
 
 | 字段 | 含义 |
 |---|---|
-| `mode` | `FULL` 实时导出每个会话；`FEEDBACK_ONLY` 仅在用户记录反馈时重放并导出 canonical 会话日志；`DISABLED`（默认）不构造任何东西，没有数据离开进程。词汇与同意语义来自 seam，与官方后端完全一致。 |
+| `mode` | `FULL` 实时导出每个会话；`FEEDBACK_ONLY` 仅在用户记录反馈时重放并导出 canonical 会话日志；`DISABLED`（默认）不构造任何东西，没有数据离开进程。FULL 是本插件的持续追踪模式；Harness 0.1.5 官方 OTLP-logs 后端仅提供 FEEDBACK_ONLY 和 DISABLED。 |
 | `exporter` | 完整的 `OTLPExporterNodeConfigBase` 对象，传给 OTLP/HTTP trace exporter。非 `DISABLED` 模式下 `url` 必填，且必须是**完整的 traces 路径**（`…/api/public/otel/v1/traces`）。插件默认附带 `x-langfuse-ingestion-version: 4` 请求头——缺少它新 span 不会实时进入 Langfuse 的 v4 数据模型。无论显式条目来自普通 `exporter.headers` 对象还是 `HeadersFactory` 的返回值，均按任意大小写识别并优先采用。 |
 | `auth` | Langfuse 项目密钥对，转换为端点的 Basic-auth 请求头。与显式的 `exporter.headers` authorization 互斥；上传模式要求两者恰好提供其一。 |
 | `correlation` | 宿主身份关联：`userId`/`sessionId` 以 `langfuse.user.id`/`langfuse.session.id` 盖在每个导出 span 上，让嵌入方宿主的 trace 和本插件的 trace 归入同一个 Langfuse user/session。见[与嵌入宿主关联](#与嵌入宿主关联)。 |
-| `feedbackScores` | 可选：把 canonical `feedback/record` 导出为 session-level TEXT Score。`enabled` 默认 `false`；`url` 必须是完整的 `…/api/public/scores` 路径。`maxQueueSize` 默认 256，`requestTimeoutMillis` 默认 3000。有界内存队列与 trace 故障隔离，并在 shutdown 时 best-effort 排空。bundle profile 在两个项目密钥都存在时启用它。 |
+| `feedbackScores` | 可选：把 `feedback/record` 导出为会话级 TEXT Score，把 `feedback/message-put` 导出为 CATEGORICAL 消息评价，并同步修改与删除。`enabled` 默认 `false`；`url` 必须是完整的 `…/api/public/scores` 路径。`maxQueueSize` 默认 256，`requestTimeoutMillis` 默认 3000。有界内存队列与 trace 故障隔离，并在 shutdown 时 best-effort 排空。bundle profile 在两个项目密钥都存在时启用它。 |
 | `content` | 导出内容策略。`turnInputMode` 默认 `user`（只聚合真人消息）；`user-and-context` 还包括插件注入上下文，`none` 省略根 input。`cwdMode` 默认 `omit`；`basename` 只导出末级目录，`full` 导出完整路径。`toolMetaAllowlist` 默认为空，只允许明确列出的 `tool/result.meta` 顶层键。 |
 | `metadata` | 可选的 Langfuse 静态 `environment` 与 `tags`，传播到每个 observation 以支持 v4 查询。environment 遵循 Langfuse 的小写 `a-z0-9-_` 格式、不能以 `langfuse` 开头且最长 40 字符；最多 50 个 tag，每个最长 200 字符。 |
 | `health` | 投递诊断。`warningIntervalMillis` 默认 60000，用于持续失败告警限频（`0` 表示首次告警后不再重复）；`maxErrorChars` 默认 1000，作用于凭据/URL 清洗后的错误文本。这些设置不会增加重试或改变 SDK 缓冲语义。 |
@@ -114,13 +114,16 @@ config:
 | `turn/start` / `turn/end` | trace 根 observation（root span；错误结束原因置 span 状态为 ERROR） |
 | `step/start` / `step/end` + `request/header` + `request/context` + `assistant/message` | **generation** —— 模型、provider、安全的请求参数/context window、输出、规范的 `gen_ai.usage.*` token（input/output/cache-read/cache-creation/reasoning）；最新一条 assistant message 同时成为根 observation 的整体输出。中断输出会保留部分内容，并在两层 observation 标记 `dsh.assistant.interrupted=true`，但不会把中断误判为错误 |
 | `llm/retry` / `llm/retry-started` | 现有 generation 上的结构化 scheduled/started event，包含 retry id/attempt/policy/delay 与裁剪后的失败详情；当前 Harness 事件合约没有逐 attempt usage 生命周期，因此不伪造 generation |
-| step 的首个 `assistant/chunk` | `langfuse.observation.completion_start_time`（首 token 时间） |
+| `assistant/message.stream` | 从已提交消息的原始流时间提取首 token，写入 `langfuse.observation.completion_start_time` |
+| `assistant/attempt` | 在 step generation 上记录有限的 attempt 元数据；已知 usage 仅累计一次，并保留最终结果 |
+| `system/message` | 仅记录事件类型和序号，不导出系统提示词正文 |
 | `tool/call` + `tool/result` | tool span（参数为 input，完整 result content 数组为 output，结构化 error name/code/outcome，`isError` → 状态 ERROR；私有 `meta` 除非 allowlist 明确允许，否则省略） |
 | `approval/asked` + `approval/decided` | 可计时的 approval 内部 span；`callId` 能解析时挂在对应 tool 下，否则挂在当前 generation/turn；未闭合审批强制以 ERROR 收尾 |
 | `user/message` | 按 `content.turnInputMode` 聚合为根 observation input；同时保留已弃用的 trace input，以兼容旧版 evaluator |
 | `session/title` / `subagent/descriptor` / `agent-preset/selected` | 会话语义状态，用于当前/后续 observation 的 `langfuse.trace.name` 与安全浏览 metadata，不改变稳定 span name 或 ID |
 | `session/end-seed` | 在 seed 边界关闭继承但缺少配对 end 的 compaction，并标记 incomplete/ERROR |
-| `feedback/record` | `feedbackScores.enabled` 时成为 session-level `dsh_user_feedback` TEXT Score；只有 canonical 且经过 waterfall 的文本有资格发送 |
+| `feedback/record` | 把 waterfall 后的文本写为会话级 `dsh_user_feedback` TEXT Score，保留分类；无文本反馈仍可触发回放，但不生成 TEXT Score |
+| `feedback/message-put` / `feedback/message-delete` | 按所属 session 和 message 派生稳定 ID，导出会话级 `dsh_message_feedback` CATEGORICAL 评价（`positive` / `negative`），修改与删除沿用相同 ID |
 | fork child session | 独立的 child turn trace，并带可查询的 parent/seed metadata；进程内仍保留父 turn context 时附加指向它的 OTel Link |
 | `agent-error` ops 记录 | 开放 turn 上的 `agent-error` span event + 状态 ERROR |
 | `compaction/start` + `compaction/summary` + `compaction/end` | 一个覆盖完整压缩事务的 **generation**；能找到所属 turn 时作为其子节点，否则成为稳定的独立 trace；包含 provider/model/usage 与被遮蔽范围、事件数、token 数统计 |
@@ -135,7 +138,7 @@ Token 计量遵循 OpenTelemetry GenAI 的 inclusive-total 契约。DSH 报告�
 
 Harness 的规则是 **model-visible ⟺ logged**：所有进入模型请求的内容都可以从 canonical 会话日志重建，且新行为以插件形式落在文档化扩展点上，绝不改 agent-loop。telemetry seam（`@deepseek-ai/dsh-session-telemetry`）正是为"把会话记录交给上报 SDK"而建的扩展点。实现它的 `SessionTelemetryBackend`，免费且保证一致地获得：
 
-- 捕获*所有*模型可见内容 —— 包括本包从未听说过的 subagent、workflow、compaction 和插件事件；
+- 捕获*所有*模型可见内容 —— 包括本包从未听说过的 subagent、workflow、compaction 和插件事件；这里指采集完整性，不代表导出每个 body 字段；
 - `session-telemetry/record` 脱敏 waterfall（部署自装的清洗规则作用于导出副本；canonical 日志永不改写）；
 - `FEEDBACK_ONLY` 同意语义（用户记录反馈前不出境任何数据，且只有已提交的 canonical 事件才算同意）；
 - handoff cursor、adoption 扫描和 teardown 排水。
@@ -152,9 +155,9 @@ Trace 管线使用原生 OTel traces SDK（`BasicTracerProvider` → `BatchSpanP
 
 seam 的记录与会话日志事件一一对应；Langfuse 需要 trace → observation 层级。`SessionSpanFolder` 是按 `(session.id, turn, step, compactionId)` 键控的状态机，把记录折叠进开放的 OTel span。契约关键的选择：
 
-- **时间戳永远取记录的 `time`，绝不取墙钟**，因此实时捕获与 `FEEDBACK_ONLY` 的 canonical 日志重放产出完全相同的树（span 起止时间显式指定 —— OTel API 支持历史时间戳）。
-- **`seq` 空洞是常态，绝不是丢失信号**：seam 每个 step 只发首个 `assistant/chunk`（流已启动信号；其时间即首 token 时间）。折叠器依赖这一点而非计数。
-- **severity 用 seam 预映射的值**；折叠器把 `error` 映射到 span 状态，绝不重新推导事件语义。
+- **时间戳取 canonical 记录或内嵌 stream 的原始时间，绝不取回放时的墙钟**，因此实时捕获与 `FEEDBACK_ONLY` 的 canonical 日志重放产出完全相同的树（span 起止时间显式指定 —— OTel API 支持历史时间戳）。
+- **V3 capture 与 canonical 事件一一对应**。原始 delta 保存在 `assistant/message.stream` 或 `assistant/attempt.stream` 中；插件读取时间、结束状态和 usage，不导出完整原始流。`completion_start_time` 对应已提交消息，失败 attempt 的首 token 时间单独保留为事件元数据。空或被脱敏的流不补造时间。
+- **边界及工具事件使用 seam 映射的 severity**。模型 attempt 的结果从内嵌 finish 记录读取，只有最后一次结算决定 generation 是否失败，成功重试不会保留中间失败状态。
 - **tool span 是其 step 的 generation span 的子节点**：harness 定义 step 为一次模型请求*加上它调用的工具* —— `tool/call` 与 `tool/result` 都落在 step 边界之内 —— 因此 generation span 在时间上包含它的工具执行。step 已不再开放的调用（崩溃窗口重放）回退挂到 turn span。
 - **整轮 input/output 按 Langfuse v4 合约放在根 observation 上**：`user/message` 提供 input；每条完成的 assistant message 覆盖 output，因此 turn 结束时保留最后一条回复。已弃用的 `langfuse.trace.input/output` 别名仅用于兼容旧版 trace-level evaluator。
 - **未知事件类型落为开放 turn 上的 span event** —— 事件词汇表是 merge-extensible 的，丢弃未知类型会悄悄稀释时间线。
@@ -164,16 +167,16 @@ seam 的记录与会话日志事件一一对应；Langfuse 需要 trace → obse
 ### 4. 稳定身份、feedback Score 与 fork 血缘
 
 - 分别对 `(dsh session id, turn)` 与 `(dsh session id, compaction id)` 做带版本的 SHA-256 派生，使实时导出与 `FEEDBACK_ONLY` 重放得到稳定的 32 位十六进制 Trace ID。合法的 W3C `traceparent` 仍优先用于分布式追踪；确定性 ID 保留为可查询 metadata。
-- Canonical feedback 经有界单 worker 队列成为 session-level `dsh_user_feedback` TEXT Score。它使用确定性 Score ID，以同一个 ID 重试瞬时失败，且永不阻塞或破坏 agent loop。源事件没有 rating 或目标 turn，因此插件不会推测这些语义。
+- 会话反馈成为 `dsh_user_feedback` TEXT Score，消息评价成为携带 `dshMessageId` 元数据的 `dsh_message_feedback` CATEGORICAL Score。两者共用有界单 worker 队列；修改与删除排在先前重试之后。评价关联到解析出的 Langfuse session，不伪造 observation。备注截断至 500 字符，保留分类。
 - 每个 child turn 都带直接父 session、seed boundary 和可解析的父 Trace ID metadata。若有界进程内 registry 仍保存已完成父 turn 的根 SpanContext，child root 还会携带一个 OTel Link。父 context 缺失、淘汰或跨进程时降级为 metadata 和 `dsh.lineage.linked=false`，绝不伪造 context。
 
 ### 5. 投递语义：at-most-once handoff，可能重复
 
-继承自 seam：cursor 标记的是*已交接*而非已送达；崩溃时留在 SDK 批处理队列里的数据会丢失；无 cursor 的重新收养（热重载）可能重发前缀，产生重复 span。接收端以 `langfuse.session.id` + `dsh.turn` + `dsh.event.seq` 关联。持久化 outbox 有意不做，与 seam 自身的立场一致。
+采集 cursor 标记的是*已交接*而非已送达；崩溃时留在 SDK 批处理队列里的数据会丢失；无 cursor 的重新收养（热重载）可能重发前缀，产生重复 span。接收端以 `langfuse.session.id` + `dsh.turn` + `dsh.event.seq` 关联。持久化 outbox 有意不做，与 seam 自身的立场一致。
 
 ### 6. 什么数据离开本机
 
-上传模式下，span 属性携带用户与助手消息内容、工具参数与结果、compaction 摘要与聚合 shadow 统计、模型/用量元数据，以 `session-telemetry/record` waterfall 的返回值为准。Compaction provider `rawOutput` 和完整 `shadowedSeqs` 列表会被明确排除。**本插件不带任何脱敏规则**；导出跨越信任边界的部署需自行挂载 waterfall listener。Provider API key 结构性缺席（它们是构造参数，从不是会话事件）。序列化 payload 每属性按 `maxAttributeChars` 裁剪（默认 32768）；canonical 日志保留完整字节。
+上传模式下，span 属性携带用户与助手消息内容、工具参数与结果、compaction 摘要与聚合 shadow 统计、模型/用量元数据，以 `session-telemetry/record` waterfall 的返回值为准。Compaction provider `rawOutput` 和完整 `shadowedSeqs` 列表会被明确排除。**本插件不带任何脱敏规则**；导出跨越信任边界的部署需自行挂载 waterfall listener。插件不会主动添加 provider 凭据字段，但任意用户或工具正文仍需部署侧脱敏。序列化 payload 每属性按 `maxAttributeChars` 裁剪（默认 32768）；canonical 日志保留完整字节。
 
 ## Model Experience
 
@@ -186,6 +189,7 @@ seam 的记录与会话日志事件一一对应；Langfuse 需要 trace → obse
 ## 测试
 
 ```sh
+npm run typecheck && npm run typecheck:tests  # 源码及全部测试夹具类型检查
 npm test                       # 单元：status 命令 + 折叠投影 + 配置 fail-loud 路径
 npm run build && npm run test:e2e   # REAL composition：经 Loader 启动真实 dsh 应用
                                # （mock 模型 + 真实 bash 往返），断言 mock Langfuse
@@ -198,7 +202,9 @@ e2e 沿用官方仓库的 REAL-composition 模式（`@deepseek-ai/dsh-app-boot` 
 
 status 命令测试覆盖人工/JSON 格式、严格参数处理、Harness 命令注册、`recordInput: false`、disabled 模式诊断，以及缺少可选命令服务的 headless 组合。另一个本地 e2e 使用真实 `OTLPTraceExporter` 与 `BatchSpanProcessor`，依次触发 HTTP 503 和 200，并验证公开 backend status 从 degraded 恢复为 healthy；backend 单元测试还会独立锁定 observer 到 `status()` 的接线。
 
-`npm run test:e2e:cloud` 会加载 gitignored 的 `.env`，并且只运行 opt-in 的 Langfuse Cloud 往返测试。先把 `.env.example` 复制为 `.env`，再填入 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 和匹配区域的 `LANGFUSE_HOST`。测试会通过 v4 Observations API 校验根 input/output、usage、逐 observation 关联、parent/child metadata、独立 compaction 的身份/摘要/usage、approval outcome 与结构化 tool error，并通过 Scores API 回读 feedback；它还会验证 retry 生命周期不会生成重复 generation。retry event payload 本身由本地 raw-OTLP wire 测试锁定，因为 Observations API 返回 observation，但不返回其内嵌的 OTel span event。通用的 `npm run test:e2e` 在这些变量已导出时仍会执行 Cloud case，否则自行跳过。设置 `LANGFUSE_REQUIRE_TOTAL_COST=1` 后，还会要求当前官方 `deepseek-v4-flash` step generation 的 `totalCost` 为有限正数；`LANGFUSE_E2E_COST_MODEL` 可选择采用相同价格的隔离测试别名。这是对测试项目 Langfuse 模型计价配置的 opt-in 验证，插件本身不会硬编码价格。
+`npm run test:e2e:cloud` 会加载 gitignored 的 `.env`，并且只运行 opt-in 的 Langfuse Cloud 往返测试。先把 `.env.example` 复制为 `.env`，再填入 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 和匹配区域的 `LANGFUSE_HOST`。测试会通过 v4 Observations API 校验根 input/output、usage、逐 observation 关联、parent/child metadata、独立 compaction 的身份/摘要/usage、approval outcome 与结构化 tool error，并通过 Scores API 回读 feedback；它还会验证 retry 生命周期不会生成重复 generation。retry event payload 本身由本地 raw-OTLP wire 测试锁定，因为 Observations API 返回 observation，但不返回其内嵌的 OTel span event。通用的 `npm run test:e2e` 在这些变量已导出时仍会执行 Cloud case，否则自行跳过。设置 `LANGFUSE_REQUIRE_TOTAL_COST=1` 后，还会要求测试夹具中 `deepseek-v4-flash` step generation 的 `totalCost` 为有限正数；`LANGFUSE_E2E_COST_MODEL` 可选择采用相同价格的隔离测试别名。这是对测试项目 Langfuse 模型计价配置的 opt-in 验证，插件本身不会硬编码价格。
+
+冷反馈 E2E 使用真实 JSONL persistence、message-feedback 服务及构建后的插件，验证历史回放、HTTP 上的评价创建/修改/删除顺序、重复抑制和写句柄释放。单元回归额外覆盖空/仅分类反馈、恢复及 fork、伪造事件、waterfall 脱敏、失败/重试/取消 attempt 和 V3 Score 身份。Cloud E2E 还会读回 CATEGORICAL 消息评价的创建与修改，并验证相同稳定 Score ID 的删除。
 
 ## 版本兼容
 
@@ -213,16 +219,29 @@ DeepSeek Harness 处于 developer preview，无兼容承诺；本插件精确锁
 | 0.5.0 | 0.1.0-rc.8 |
 | 0.5.1 | 0.1.1-rc.1 |
 | 0.5.2 | 0.1.2-rc.1 |
+| 0.6.0 | 0.1.5-rc.1 |
 
-独立的 **Upstream compatibility canary** 工作流会把所有 `@deepseek-ai/*` 依赖解析到最新发布版本。Pull request 与 `main` push 只做预警；每周定时和手动触发严格失败，并依次运行 typecheck、单测、构建、REAL-composition e2e 与 package smoke。失败运行会保留解析后的 manifest 和 lockfile，便于复现。
+独立的 **Upstream compatibility canary** 工作流会把所有 `@deepseek-ai/*` 依赖解析到最新发布版本。Pull request 与 `main` push 只做预警；每周定时和手动触发严格失败，并依次运行源码及测试类型检查、单测、构建、REAL-composition e2e 与 package smoke。失败运行会保留解析后的 manifest 和 lockfile，便于复现。
+
+### 从 0.5.2 升级
+
+Harness 与插件需使用匹配版本；0.6.0 面向 `@deepseek-ai/dsh-*` **0.1.5-rc.1**。通过 `dsh plugin --profile web add dsh-plugin-langfuse@0.6.0` 更新 bundle，带上 Langfuse 环境变量重启 Harness，再检查 `dsh --profile web --dump-config` 和 `/langfuse status --json`。源码用户先构建匹配的 Harness 版本，再以 `pnpm dsh …` 执行相同命令。Harness 0.1.2-rc.1 应继续使用插件 0.5.2。
+
+Harness 负责迁移 Session V3 并保留旧代日志；旧版 runtime 无法读取升级后的日志。插件仅消费当前 canonical 事件，不改写存储日志。turn/compaction Trace ID 算法保持原样。会话 TEXT Score ID 现在包含来源格式版本，避免迁移重排 event seq 后发生身份冲突；以前导出的反馈在迁移回放后可能出现为另一个 Score。旧的双参数 `createDshFeedbackScoreId` API 保留原固定向量。
+
+`FEEDBACK_ONLY` 回放恢复历史直到本次新的 canonical 反馈，包括仅分类或空的会话反馈，以及消息评价变更。冷会话评价通过 `feedback/committed` 处理：复制借用快照后仅排队导出，不再次打开写句柄，也不等待网络。fork 继承事件不会被导出为子会话自己的 observations 或 Scores，继承或外部会话反馈也不能授权子会话采集。FULL 跟随实时事件并处理冷反馈，但不会自动补传所有恢复日志。DISABLED 不构建 exporter。
+
+有界的 1,024 个 session/format 交接游标用于抑制后端单次生命周期内的重复冷快照。它不持久化，只代表已交接而非已送达；淘汰、重启、HMR 或迁移后可能重放数据。消息评价 upsert/delete 以所属 session/message 派生稳定 ID。不提供持久化 outbox 或跨进程 exactly-once 保证。
+
+Generation 时长仍覆盖整个 step，包含重试等待与工具执行。失败 attempt 与已提交消息中的已知 usage 各累计一次；消息顶层 usage 优先于内嵌流中的副本。中间失败不会把后续成功的 generation 标成 ERROR；最终模型错误或无消息结算标为 ERROR，用户取消以 `aborted` 记录并保留部分输出，不把正常停止视为服务故障。系统提示词正文和原始流不进入导出属性；`turnInputMode: none` 仅省略根 input，不会关闭助手或工具输出。
 
 ## 已知限制与延后工作
 
-- **Feedback 仅为 TEXT/session-level**：当前 DSH 事件不带数值 rating 或目标 turn/observation，因此插件不会自行推测。
+- **消息评价为会话级 Score**，在元数据中保留原始 message id；尚未关联到单个 Langfuse observation，不伪造 observation id。
 - **不保证 UI 渲染 OTel Link**：parent/seed metadata 是稳定且可通过 API 查询的 lineage 合约；Langfuse 未必把 Link 显示成可点击边。
 - **无持久化投递**（决策 5）：OTel batch 与 Score 队列都在内存中，进程崩溃可能丢失已接收但未 flush 的数据。
 - **每个 context 只能有一个后端**：同时运行 Langfuse 和官方 OTLP-logs 后端需要上游 seam 演进出 multi-sink。
-- **辅助 LLM 调用尚未映射为 generation**：title/search 请求事件缺少完整配对的 completion/failure/usage 生命周期，0.5.x 不会伪造 observation。
+- **辅助 LLM 调用尚未映射为 generation**：title/search 请求事件缺少完整配对的 completion/failure/usage 生命周期，本插件不会伪造 observation。
 - **通用轮次外事件仍仅留在日志**：title/preset/descriptor 会保留为语义状态，但插件不会创建长寿命 session trace，也不会为任意点事件逐条创建 trace。
 
 ## 许可证

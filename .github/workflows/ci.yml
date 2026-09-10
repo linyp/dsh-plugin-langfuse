@@ -18,6 +18,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run typecheck:tests
       - run: npm test
       - run: npm run build
       - run: npm run test:e2e

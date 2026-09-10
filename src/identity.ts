@@ -111,21 +111,30 @@ export function createDshCompactionTraceId(dshSessionId: string, compactionId: s
  * feedback event. The namespace and encoding are a durable 0.2.x wire
  * contract, just like {@link createDshTurnTraceId}.
  */
-export function createDshFeedbackScoreId(dshSessionId: string, eventSeq: number): string {
+export function createDshFeedbackScoreId(dshSessionId: string, eventSeq: number, formatVersion?: number): string {
   if (typeof dshSessionId !== 'string' || dshSessionId.length === 0) {
     throw new Error('dsh-plugin-langfuse: dshSessionId must be non-empty')
   }
   if (!Number.isSafeInteger(eventSeq) || eventSeq < 0) {
     throw new Error(`dsh-plugin-langfuse: eventSeq must be a non-negative safe integer, got ${String(eventSeq)}`)
   }
+  if (formatVersion !== undefined && (!Number.isSafeInteger(formatVersion) || formatVersion < 0)) {
+    throw new Error('formatVersion must be a non-negative safe integer')
+  }
   return createHash('sha256')
-    .update(FEEDBACK_SCORE_ID_NAMESPACE)
+    .update(formatVersion === undefined ? FEEDBACK_SCORE_ID_NAMESPACE : `${FEEDBACK_SCORE_ID_NAMESPACE}:format:${formatVersion}`)
     .update('\0')
     .update(dshSessionId)
     .update('\0')
     .update(String(eventSeq))
     .digest('hex')
     .slice(0, 32)
+}
+
+/** One mutable rating per owning Session/message, independent of log positions. */
+export function createDshMessageScoreId(dshSessionId: string, messageId: string): string {
+  if (!dshSessionId || !messageId) throw new Error('message Score requires session and message identities')
+  return createHash('sha256').update(JSON.stringify(['dsh-message-rating:v1', dshSessionId, messageId])).digest('hex').slice(0, 32)
 }
 
 /**

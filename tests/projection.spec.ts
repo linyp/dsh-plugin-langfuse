@@ -62,11 +62,11 @@ describe('SessionSpanFolder', () => {
     folder.fold(ledger('turn/start', 2, 1_010, { turn: 1 }))
     folder.fold(ledger('user/message', 3, 1_020, { role: 'user', content: [{ type: 'text', text: 'run the tests' }] }))
     folder.fold(ledger('step/start', 4, 1_030, { turn: 1, step: 0 }))
-    folder.fold(ledger('assistant/chunk', 5, 1_500, { turn: 1, step: 0, chunk: { type: 'text-delta', index: 0, text: 'ok' } }))
     folder.fold(ledger('assistant/message', 6, 2_000, {
       turn: 1,
       step: 0,
       message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      stream: [{ type: 'text-chunks', time0: 1500, index: 0, dt: [], texts: ['done'] }],
       usage: { inputTokens: 11, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 3 },
     }))
     folder.fold(ledger('tool/call', 7, 2_010, { turn: 1, step: 0, callId: 'call-1', name: 'bash', arguments: '{"command":"true"}' }))
@@ -910,4 +910,79 @@ describe('SessionSpanFolder', () => {
     })
     expect(JSON.stringify(tool.attributes)).not.toContain('hidden')
   })
+  it('folds failed attempts and a successful settlement once, retaining usage and committed first-token time', () => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('step/start', 1, 1010, { turn: 1, step: 0 }))
+    const failed = ledger('assistant/attempt', 2, 1500, { turn: 1, step: 0, stream: [
+      { type: 'text-chunks', time0: 1200, index: 0, dt: [], texts: ['discarded raw content'] },
+      { type: 'chunk', time: 1490, chunk: { type: 'usage', usage: { inputTokens: 2, outputTokens: 1 } } },
+      { type: 'chunk', time: 1500, chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: 'secret failure body' } } } },
+    ] })
+    folder.fold(failed); folder.fold(failed)
+    folder.fold(ledger('assistant/message', 3, 2000, { turn: 1, step: 0,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'success' }] },
+      stream: [
+        { type: 'text-chunks', time0: 1700, index: 0, dt: [25], texts: ['', 'success'] },
+        { type: 'chunk', time: 1950, chunk: { type: 'usage', usage: { inputTokens: 5, outputTokens: 3 } } },
+        { type: 'chunk', time: 2000, chunk: { type: 'finish', reason: { kind: 'stop' } } },
+      ], usage: { inputTokens: 5, outputTokens: 3 },
+    }))
+    folder.fold(ledger('step/end', 4, 2010, { turn: 1, step: 0 }))
+    folder.fold(ledger('turn/end', 5, 2020, { turn: 1, reason: { kind: 'completed' } }))
+    const step = spansByName().get('step 0')!
+    expect(step.attributes['dsh.llm.attempt_count']).toBe(2)
+    expect(step.attributes['gen_ai.usage.input_tokens']).toBe(7)
+    expect(step.attributes['gen_ai.usage.output_tokens']).toBe(4)
+    expect(step.attributes['langfuse.observation.completion_start_time']).toBe(new Date(1725).toISOString())
+    expect(step.status.code).toBe(SpanStatusCode.UNSET)
+    expect(step.events.filter(e => e.name === 'assistant/attempt')).toHaveLength(1)
+    expect(JSON.stringify([step.attributes, step.events])).not.toMatch(/discarded raw content|secret failure body/)
+  })
+
+  it.each([
+    ['error', true], ['aborted', true], ['error', false], ['aborted', false],
+  ] as const)('preserves terminal %s with step/end=%s without fabricated output or timing', (outcome, hasStepEnd) => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('step/start', 1, 1010, { turn: 1, step: 0 }))
+    folder.fold(ledger('assistant/attempt', 2, 1100, { turn: 1, step: 0, stream: [
+      { type: 'chunk', time: 1100, chunk: { type: 'finish', reason: { kind: outcome, failure: { code: 'FAILED', message: 'omitted' } } } },
+    ] }))
+    if (hasStepEnd) folder.fold(ledger('step/end', 3, 1110, { turn: 1, step: 0 }))
+    folder.fold(ledger('turn/end', 4, 1120, { turn: 1, reason: { kind: 'interrupted' } }))
+    const step = spansByName().get('step 0')!
+    expect(step.attributes['dsh.llm.outcome']).toBe(outcome)
+    expect(step.status.code).toBe(outcome === 'error' ? SpanStatusCode.ERROR : SpanStatusCode.UNSET)
+    expect(step.attributes['langfuse.observation.completion_start_time']).toBeUndefined()
+    expect(step.attributes['langfuse.observation.output']).toBeUndefined()
+  })
+
+  it('does not expand system prompt or malformed/redacted stream content into exported attributes', () => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('step/start', 1, 1010, { turn: 1, step: 0 }))
+    folder.fold(ledger('system/message', 2, 1020, { message: { role: 'system', content: [{ type: 'text', text: 'PRIVATE SYSTEM' }] } }))
+    folder.fold(ledger('assistant/message', 3, 1030, { turn: 1, step: 0, message: { content: [] }, stream: [null] }))
+    folder.fold(ledger('step/end', 4, 1040, { turn: 1, step: 0 }))
+    folder.fold(ledger('turn/end', 5, 1050, { turn: 1, reason: { kind: 'completed' } }))
+    const step = spansByName().get('step 0')!
+    expect(step.attributes['langfuse.observation.completion_start_time']).toBeUndefined()
+    expect(JSON.stringify([step.attributes, step.events])).not.toContain('PRIVATE SYSTEM')
+  })
+
+  it('keeps redacted accounting and invalid stream timestamps from blocking assembled output', () => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('step/start', 1, 1010, { turn: 1, step: 0 }))
+    folder.fold(ledger('assistant/message', 2, 1020, { turn: 1, step: 0,
+      message: { content: [{ type: 'text', text: 'visible answer' }] },
+      usage: { outputTokens: 2 },
+      stream: [{ type: 'text-chunks', time0: 1e99, index: 0, dt: [], texts: ['visible answer'] }],
+    }))
+    folder.fold(ledger('step/end', 3, 1030, { turn: 1, step: 0 }))
+    folder.fold(ledger('turn/end', 4, 1040, { turn: 1, reason: { kind: 'completed' } }))
+    const step = spansByName().get('step 0')!
+    expect(step.attributes['langfuse.observation.output']).toContain('visible answer')
+    expect(step.attributes['gen_ai.usage.input_tokens']).toBeUndefined()
+    expect(step.attributes['gen_ai.usage.output_tokens']).toBeUndefined()
+    expect(step.attributes['langfuse.observation.completion_start_time']).toBeUndefined()
+  })
+
 })

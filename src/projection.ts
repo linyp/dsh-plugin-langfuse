@@ -4,14 +4,13 @@
  * session event; this state machine folds them into OTel spans keyed by
  * `(session.id, turn, step)` — turn → trace root span, step → generation,
  * tool call/result pair → tool span — always timestamped from the record's
- * own `time`, so live capture and `FEEDBACK_ONLY` canonical-log replay
+ * own event/embedded-stream time, so live capture and `FEEDBACK_ONLY` canonical-log replay
  * produce identical trees.
  *
- * Seam contract notes this projection relies on: `seq` gaps are routine
- * (only the first `assistant/chunk` per step ships) and are never a loss
- * signal; `severity` is pre-mapped (`error` for tool-result `isError` and
- * `turn/end` error reasons), so error status never re-derives event
- * semantics; records may repeat after a cursor-less re-adoption, so
+ * V3 emits one record per canonical event and embeds compact deltas in
+ * assistant settlements. Boundary/tool severity is pre-mapped; model
+ * attempt outcomes come from the compact stream's finish record.
+ * Records may repeat after a cursor-less re-adoption, so
  * duplicate spans are possible downstream (see README: delivery semantics).
  *
  * Identity correlation: `langfuse.session.id`/`langfuse.user.id` resolve once
@@ -41,6 +40,8 @@ import {
 } from '@opentelemetry/api'
 import type { SessionEventMap } from '@deepseek-ai/dsh-session'
 import type { SessionTelemetryRecord } from '@deepseek-ai/dsh-session-telemetry'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import { addUsage, summarizeStream, validUsage } from './stream.ts'
 import { TelemetryIdentityRegistry, type TurnIdentity } from './identity-registry.ts'
 import {
   TRACEPARENT_ATTRIBUTE,
@@ -206,7 +207,10 @@ interface StepState {
   span: Span
   /** OTel context carrying the step span, parent for its tool children. */
   context: OtelContext
-  sawFirstChunk: boolean
+  usage?: TokenUsage
+  outcome?: string
+  settlements: Set<number>
+  attemptCount: number
 }
 
 interface ToolState {
@@ -625,7 +629,8 @@ export class SessionSpanFolder {
       case 'turn/start': return this.foldTurnStart(state, record, sessionId)
       case 'user/message': return this.foldUserMessage(state, record)
       case 'step/start': return this.foldStepStart(state, record)
-      case 'assistant/chunk': return this.foldAssistantChunk(state, record)
+      case 'assistant/attempt': return this.foldAssistantAttempt(state, record)
+      case 'system/message': return this.foldPointEvent(state, record)
       case 'assistant/message': return this.foldAssistantMessage(state, record)
       case 'step/end': return this.foldStepEnd(state, record)
       case 'tool/call': return this.foldToolCall(state, record)
@@ -932,24 +937,54 @@ export class SessionSpanFolder {
     const stepState: StepState = {
       span,
       context: trace.setSpan(state.turn.context, span),
-      sawFirstChunk: false,
+      settlements: new Set(),
+      attemptCount: 0,
     }
     state.turn.steps.set(step, stepState)
     state.turn.currentStep = stepState
   }
 
-  private foldAssistantChunk(state: SessionState, record: SessionTelemetryRecord): void {
-    const { step } = body<'assistant/chunk'>(record)
+  private foldAssistantAttempt(state: SessionState, record: SessionTelemetryRecord): void {
+    const { step, stream } = body<'assistant/attempt'>(record)
     const stepState = state.turn?.steps.get(step)
-    if (stepState === undefined || stepState.sawFirstChunk) return
-    stepState.sawFirstChunk = true
-    stepState.span.setAttribute(ATTR_LANGFUSE_COMPLETION_START_TIME, new Date(record.time).toISOString())
+    if (stepState === undefined || !this.acceptSettlement(stepState, record)) return
+    const summary = summarizeStream(stream)
+    this.applySettlement(stepState, summary.usage, summary.outcome ?? 'no-message')
+    stepState.span.addEvent('assistant/attempt', {
+      [ATTR_DSH_EVENT_SEQ]: record.attributes['event.seq'],
+      'dsh.attempt.outcome': summary.outcome ?? 'no-message',
+      ...summary.errorCode === undefined ? {} : { 'dsh.attempt.error_code': this.clipText(summary.errorCode, 200) },
+      ...summary.firstTokenTime === undefined ? {} : { 'dsh.attempt.first_token_time': summary.firstTokenTime },
+    }, record.time)
+  }
+
+  private acceptSettlement(step: StepState, record: SessionTelemetryRecord): boolean {
+    const seq = Number(record.attributes['event.seq'])
+    if (step.settlements.has(seq)) return false
+    step.settlements.add(seq)
+    return true
+  }
+
+  private applySettlement(step: StepState, usage: TokenUsage | undefined, outcome: string): void {
+    step.attemptCount += 1
+    step.outcome = outcome
+    step.span.setAttributes({ 'dsh.llm.attempt_count': step.attemptCount, 'dsh.llm.outcome': outcome })
+    const accounting = validUsage(usage)
+    if (accounting !== undefined) {
+      step.usage = addUsage(step.usage, accounting)
+      step.span.setAttributes(toGenAiUsageAttributes(step.usage))
+    }
   }
 
   private foldAssistantMessage(state: SessionState, record: SessionTelemetryRecord): void {
-    const { step, message, usage, interrupted } = body<'assistant/message'>(record)
+    const { step, message, stream, usage, interrupted } = body<'assistant/message'>(record)
     const stepState = state.turn?.steps.get(step)
-    if (stepState === undefined) return
+    if (stepState === undefined || !this.acceptSettlement(stepState, record)) return
+    const summary = summarizeStream(stream)
+    this.applySettlement(stepState, usage ?? summary.usage, interrupted ? 'aborted' : summary.outcome ?? 'stop')
+    if (summary.firstTokenTime !== undefined) {
+      stepState.span.setAttribute(ATTR_LANGFUSE_COMPLETION_START_TIME, new Date(summary.firstTokenTime).toISOString())
+    }
     const output = this.clip(message)
     stepState.span.setAttribute(ATTR_LANGFUSE_OBSERVATION_OUTPUT, output)
     state.turn?.span.setAttributes({
@@ -960,16 +995,22 @@ export class SessionSpanFolder {
       stepState.span.setAttribute(ATTR_DSH_ASSISTANT_INTERRUPTED, true)
       state.turn?.span.setAttribute(ATTR_DSH_ASSISTANT_INTERRUPTED, true)
     }
-    if (usage !== undefined) stepState.span.setAttributes(toGenAiUsageAttributes(usage))
   }
 
   private foldStepEnd(state: SessionState, record: SessionTelemetryRecord): void {
     const { step } = body<'step/end'>(record)
     const stepState = state.turn?.steps.get(step)
     if (stepState === undefined) return
-    stepState.span.end(record.time)
+    this.endStep(stepState, record.time)
     state.turn?.steps.delete(step)
     if (state.turn?.currentStep === stepState) state.turn.currentStep = undefined
+  }
+
+  private endStep(stepState: StepState, time: number): void {
+    if (stepState.outcome === 'error' || stepState.outcome === 'no-message') {
+      stepState.span.setStatus({ code: SpanStatusCode.ERROR, message: stepState.outcome })
+    }
+    stepState.span.end(time)
   }
 
   private foldToolCall(state: SessionState, record: SessionTelemetryRecord): void {
@@ -1290,7 +1331,7 @@ export class SessionSpanFolder {
     }
     for (const [, stepState] of turn.steps) {
       if (forced) stepState.span.setAttribute(ATTR_DSH_FORCE_ENDED, true)
-      stepState.span.end(time)
+      this.endStep(stepState, time)
     }
     if (forced) turn.span.setAttribute(ATTR_DSH_FORCE_ENDED, true)
     turn.span.end(time)

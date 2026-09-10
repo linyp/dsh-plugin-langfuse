@@ -65,7 +65,7 @@ interface ScoreBody {
   metadata: Record<string, unknown>
 }
 
-function attr(span: OtlpSpan, key: string): unknown {
+function attr(span: OtlpSpan, key: string): Record<string, unknown> | undefined {
   return span.attributes?.find(entry => entry.key === key)?.value
 }
 
@@ -162,6 +162,11 @@ describe('dsh-plugin-langfuse REAL composition', () => {
         expect(attr(generation, 'gen_ai.usage.cache_read_tokens')).toBeUndefined()
 
         const secondGeneration = spans.find(span => span.name === 'step 2')!
+        const firstToken = attr(secondGeneration, 'langfuse.observation.completion_start_time')?.stringValue
+        expect(typeof firstToken).toBe('string')
+        expect(Number.isFinite(Date.parse(String(firstToken)))).toBe(true)
+        expect(attr(secondGeneration, 'dsh.llm.outcome')).toEqual({ stringValue: 'stop' })
+        expect(attr(secondGeneration, 'dsh.llm.attempt_count')).toEqual({ intValue: 1 })
         expect(attr(secondGeneration, 'gen_ai.usage.output_tokens')).toEqual({ intValue: 5 })
         expect(attr(secondGeneration, 'gen_ai.usage.reasoning.output_tokens')).toEqual({ intValue: 1 })
         expect(attr(secondGeneration, 'gen_ai.usage.reasoning_tokens')).toBeUndefined()

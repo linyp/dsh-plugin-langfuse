@@ -20,12 +20,12 @@ import type {} from '@deepseek-ai/dsh-command-feedback'
 import type {} from '@deepseek-ai/dsh-commands'
 import {
   SessionTelemetryBackend,
-  SessionTelemetryCoordinator,
   type SessionTelemetryRecord,
   type SessionTelemetrySharingStatus,
   type SessionTelemetrySink,
 } from '@deepseek-ai/dsh-session-telemetry'
 import { APP_IDENTITY } from '@deepseek-ai/dsh-llm'
+import { installCapture, isOwnFeedback } from './capture.ts'
 import type { OTLPExporterNodeConfigBase } from '@opentelemetry/otlp-exporter-base'
 import type { BufferConfig } from '@opentelemetry/sdk-trace-base'
 import { TelemetryIdentityRegistry } from './identity-registry.ts'
@@ -75,6 +75,7 @@ export {
   createCompactionParentContext,
   createDshCompactionTraceId,
   createDshFeedbackScoreId,
+  createDshMessageScoreId,
   createDshTurnTraceId,
   TRACEPARENT_ATTRIBUTE,
   TRACESTATE_ATTRIBUTE,
@@ -88,6 +89,10 @@ export {
   MAX_TEXT_SCORE_CHARS,
   ScoreTransportError,
   mapFeedbackRecord,
+  mapMessageFeedbackRecord,
+  type LangfuseScore,
+  type MessageRatingScore,
+  type ScoreOperation,
   type ScoreTransport,
   type SessionTextScore,
 } from './score.ts'
@@ -185,8 +190,8 @@ export interface Config {
    */
   correlation?: CorrelationConfig
   /**
-   * Optional delivery of canonical `feedback/record` values as Langfuse
-   * session-level TEXT Scores. Disabled by default and failure-isolated from
+   * Optional delivery of canonical feedback as Langfuse session-level TEXT
+   * remarks and CATEGORICAL message ratings. Disabled by default and failure-isolated from
    * trace export. `url` is the full `/api/public/scores` endpoint.
    */
   feedbackScores?: {
@@ -270,7 +275,7 @@ const MAX_TIMER_DELAY_MILLIS = 2_147_483_647
  * the `sessionTelemetry` service (a duplicate backend load throws — see the
  * bundled `cordis.patch.yml`, which disables the base profile's OTLP-logs
  * row). Uploading modes wire the SDK pipeline and compose
- * {@link SessionTelemetryCoordinator}; `DISABLED` constructs no SDK state and
+ * canonical capture through {@link installCapture}; `DISABLED` constructs no SDK state and
  * listens only to warn when recorded feedback stays local. When the optional
  * Harness commands service is composed, every mode also exposes the local-only
  * `/langfuse status` diagnostic.
@@ -295,8 +300,8 @@ export class LangfuseSessionTelemetryBackend extends SessionTelemetryBackend {
       this.directEmit = DROP_RECORD
       this.telemetryPipeline = undefined
       this.shutdownTimeoutMillis = DEFAULT_SHUTDOWN_TIMEOUT_MILLIS
-      ctx.on('session/event', (_session, event) => {
-        if (event.type === 'feedback/record') ctx.logger.warn(DISABLED_FEEDBACK_WARNING)
+      ctx.on('session/event', (session, event) => {
+        if (isOwnFeedback(session, event)) ctx.logger.warn(DISABLED_FEEDBACK_WARNING)
       })
       installLangfuseStatusCommand(ctx, this, version)
       return
@@ -391,22 +396,8 @@ export class LangfuseSessionTelemetryBackend extends SessionTelemetryBackend {
       emit: enqueue,
       shutdown: () => this.shutdown(),
     }
-    if (mode === LangfuseTelemetryMode.FULL) {
-      this.directEmit = enqueue
-      new SessionTelemetryCoordinator(ctx, backend, 'live')
-    } else {
-      this.directEmit = DROP_RECORD
-      const coordinator = new SessionTelemetryCoordinator(ctx, backend, 'on-demand')
-      ctx.on('session/event', (session, event) => {
-        if (event.type !== 'feedback/record') return
-        // Consent is the committed record, not an independently emitted bus value.
-        if (session.eventAt(event.seq) !== event) {
-          ctx.logger.warn(NON_CANONICAL_FEEDBACK_WARNING)
-          return
-        }
-        coordinator.captureSession(session, event.seq)
-      })
-    }
+    this.directEmit = mode === LangfuseTelemetryMode.FULL ? enqueue : DROP_RECORD
+    installCapture(ctx, backend, mode === LangfuseTelemetryMode.FULL, NON_CANONICAL_FEEDBACK_WARNING)
     installLangfuseStatusCommand(ctx, this, version)
   }
 

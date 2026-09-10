@@ -9,6 +9,12 @@
  */
 
 import { readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { Context } from '@deepseek-ai/cordis'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { MessageFeedbackVersion } from '@deepseek-ai/dsh-message-feedback'
+import { createDshMessageScoreId } from '../src/identity.ts'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -371,4 +377,54 @@ describe.skipIf(!PUBLIC_KEY || !SECRET_KEY)('Langfuse cloud round trip', () => {
       })
     expect(sessionIds).toContain(score?.subject?.id)
   })
+  it('round-trips canonical message rating create, edit and delete through the built backend', { timeout: 400_000 }, async () => {
+    const { LangfuseSessionTelemetryBackend, LangfuseTelemetryMode } = await import(new URL('../lib/index.js', import.meta.url).href) as typeof import('../src/index.ts')
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(LangfuseSessionTelemetryBackend, {
+      mode: LangfuseTelemetryMode.FEEDBACK_ONLY,
+      auth: { publicKey: PUBLIC_KEY!, secretKey: SECRET_KEY! },
+      exporter: { url: `${HOST}/api/public/otel/v1/traces` },
+      feedbackScores: { enabled: true, url: `${HOST}/api/public/scores` },
+      processor: { scheduledDelayMillis: 100 },
+    })
+    try {
+      const session = ctx.sessions.create(SessionId(`langfuse-rating-e2e-${randomUUID()}`))
+      const message = createAssistantMessage({ content: [{ type: 'text', text: 'Synthetic rating lifecycle' }], source: { provider: 'mock', model: 'mock' } })
+      session.append('turn/start', { turn: 1 })
+      session.append('step/start', { turn: 1, step: 1 })
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Synthetic rating question' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
+      session.append('step/end', { turn: 1, step: 1 })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const scoreId = createDshMessageScoreId(session.id, message.id)
+      const params = new URLSearchParams({ id: scoreId, fields: 'details,subject', limit: '100' })
+      const readRating = async () => (await api<{ data?: V3Score[] }>(`/api/public/v3/scores?${params}`)).data?.find(s => s.id === scoreId)
+      const waitRating = async (rating: string | undefined) => {
+        const deadline = Date.now() + INGESTION_DEADLINE_MS
+        for (;;) {
+          const score = await readRating()
+          if ((rating === undefined && score === undefined) || (rating !== undefined && score?.value === rating)) return score
+          if (Date.now() >= deadline) throw new Error(`rating ${scoreId} did not reach ${rating ?? 'deleted'}`)
+          await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
+        }
+      }
+      expect(await readRating()).toBeUndefined()
+      const item = { messageId: message.id, rating: 'positive' as const, note: 'synthetic positive',
+        version: randomUUID() as MessageFeedbackVersion, createdAt: Date.now(), updatedAt: Date.now() }
+      session.append('feedback/message-put', { sessionId: session.id, item })
+      expect(await waitRating('positive')).toMatchObject({ id: scoreId, dataType: 'CATEGORICAL',
+        subject: { kind: 'session', id: session.id }, metadata: { dshMessageId: message.id } })
+      session.append('feedback/message-put', { sessionId: session.id, item: { ...item, rating: 'negative',
+        note: 'synthetic revised', version: randomUUID() as MessageFeedbackVersion, updatedAt: Date.now() } })
+      expect(await waitRating('negative')).toMatchObject({ id: scoreId, value: 'negative' })
+      session.append('feedback/message-delete', { sessionId: session.id, messageId: message.id })
+      await waitRating(undefined)
+      expect((ctx.get('sessionTelemetry') as InstanceType<typeof LangfuseSessionTelemetryBackend>).status().scores)
+        .toMatchObject({ delivered: 3, failed: 0, dropped: 0 })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
 })

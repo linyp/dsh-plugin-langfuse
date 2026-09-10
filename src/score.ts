@@ -9,7 +9,7 @@
 import type { OTLPExporterNodeConfigBase } from '@opentelemetry/otlp-exporter-base'
 import type { SessionTelemetryRecord } from '@deepseek-ai/dsh-session-telemetry'
 import type { ScoreDeliveryEvent } from './health.ts'
-import { createDshFeedbackScoreId } from './identity.ts'
+import { createDshFeedbackScoreId, createDshMessageScoreId } from './identity.ts'
 import type { TelemetryIdentityRegistry } from './identity-registry.ts'
 
 export const FEEDBACK_SCORE_NAME = 'dsh_user_feedback'
@@ -38,8 +38,23 @@ export interface SessionTextScore {
     dshEventTime: string
     dshTelemetryMode: FeedbackScoreMode
     truncated: boolean
+    category?: string
+    dshSessionFormatVersion?: number
   }
 }
+
+export interface MessageRatingScore {
+  id: string
+  sessionId: string
+  name: 'dsh_message_feedback'
+  value: 'positive' | 'negative'
+  dataType: 'CATEGORICAL'
+  comment?: string
+  metadata: Record<string, string | number | boolean>
+}
+
+export type LangfuseScore = SessionTextScore | MessageRatingScore
+export type ScoreOperation = { kind: 'upsert'; score: LangfuseScore } | { kind: 'delete'; id: string }
 
 export interface FeedbackScoreMapperOptions {
   identityRegistry: TelemetryIdentityRegistry
@@ -50,7 +65,8 @@ export interface FeedbackScoreMapperOptions {
 
 /** HTTP abstraction kept intentionally smaller than a second Langfuse SDK. */
 export interface ScoreTransport {
-  send(score: SessionTextScore): Promise<void>
+  send(score: LangfuseScore): Promise<void>
+  delete?(id: string): Promise<void>
   shutdown(): Promise<void>
 }
 
@@ -98,6 +114,7 @@ export function mapFeedbackRecord(
     || typeof eventSeq !== 'number'
     || !Number.isSafeInteger(eventSeq)
     || eventSeq < 0
+    || (typeof record.attributes['session.seed_length'] === 'number' && eventSeq < record.attributes['session.seed_length'])
     || typeof text !== 'string'
     || text.trim().length === 0
     || !Number.isFinite(record.time)
@@ -115,7 +132,7 @@ export function mapFeedbackRecord(
   const clipped = clipTextScore(text)
 
   return {
-    id: createDshFeedbackScoreId(dshSessionId, eventSeq),
+    id: createDshFeedbackScoreId(dshSessionId, eventSeq, typeof record.attributes['session.format_version'] === 'number' ? record.attributes['session.format_version'] : undefined),
     sessionId,
     name: FEEDBACK_SCORE_NAME,
     value: clipped.value,
@@ -126,8 +143,46 @@ export function mapFeedbackRecord(
       dshEventTime: eventTime.toISOString(),
       dshTelemetryMode: options.mode,
       truncated: clipped.truncated,
+      ...typeof feedbackBody?.category === 'string' ? { category: feedbackBody.category } : {},
+      ...typeof record.attributes['session.format_version'] === 'number'
+        ? { dshSessionFormatVersion: record.attributes['session.format_version'] } : {},
     },
   }
+}
+
+/** Map only post-waterfall, locally owned message mutations. */
+export function mapMessageFeedbackRecord(record: SessionTelemetryRecord, options: FeedbackScoreMapperOptions): ScoreOperation | undefined {
+  const type = record.attributes['event.type']
+  if (record.channel !== 'ledger' || (type !== 'feedback/message-put' && type !== 'feedback/message-delete')) return
+  const owner = nonEmptyString(record.attributes['session.id'])
+  const value = isObject(record.body) ? record.body : undefined
+  if (owner === undefined || value?.sessionId !== owner) return
+  const seq = record.attributes['event.seq']
+  const inherited = record.attributes['session.seed_length']
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || (typeof inherited === 'number' && seq < inherited)) return
+  if (type === 'feedback/message-delete') {
+    const messageId = nonEmptyString(value.messageId)
+    return messageId === undefined ? undefined : { kind: 'delete', id: createDshMessageScoreId(owner, messageId) }
+  }
+  const item = isObject(value.item) ? value.item : undefined
+  const messageId = nonEmptyString(item?.messageId)
+  const rating = item?.rating
+  if (messageId === undefined || (rating !== 'positive' && rating !== 'negative')) return
+  const retained = options.identityRegistry.resolveScoreSession(owner)
+  const explicitSessionId = nonEmptyString(record.attributes['langfuse.session.id'])
+  if (explicitSessionId === undefined && retained.ambiguous) options.onAmbiguousSubject?.()
+  const note = typeof item?.note === 'string' ? clipTextScore(item.note) : undefined
+  return { kind: 'upsert', score: {
+    id: createDshMessageScoreId(owner, messageId),
+    sessionId: explicitSessionId ?? retained.langfuseSessionId ?? nonEmptyString(options.staticSessionId) ?? owner,
+    name: 'dsh_message_feedback', value: rating, dataType: 'CATEGORICAL',
+    ...note === undefined ? {} : { comment: note.value },
+    metadata: {
+      dshSessionId: owner, dshMessageId: messageId, dshEventSeq: seq, dshTelemetryMode: options.mode,
+      truncated: note?.truncated ?? false,
+      ...typeof item?.category === 'string' ? { category: item.category } : {},
+    },
+  } }
 }
 
 /** Native fetch transport for POST /api/public/scores. */
@@ -150,7 +205,15 @@ export class LangfuseScoreHttpTransport implements ScoreTransport {
     this.fetcher = options.fetch ?? globalThis.fetch
   }
 
-  async send(score: SessionTextScore): Promise<void> {
+  async send(score: LangfuseScore): Promise<void> {
+    await this.request(this.url, 'POST', JSON.stringify(score))
+  }
+
+  async delete(id: string): Promise<void> {
+    await this.request(`${this.url.replace(/\/$/u, '')}/${encodeURIComponent(id)}`, 'DELETE')
+  }
+
+  private async request(url: string, method: 'POST' | 'DELETE', body?: string): Promise<void> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMillis)
     try {
@@ -160,10 +223,10 @@ export class LangfuseScoreHttpTransport implements ScoreTransport {
       const headers = withJsonContentType(resolvedHeaders)
       let response: Response
       try {
-        response = await this.fetcher(this.url, {
-          method: 'POST',
+        response = await this.fetcher(url, {
+          method,
           headers,
-          body: JSON.stringify(score),
+          body,
           signal: controller.signal,
         })
       } catch (error) {
@@ -175,7 +238,7 @@ export class LangfuseScoreHttpTransport implements ScoreTransport {
       } catch {
         // Response-body cleanup must not alter delivery classification.
       }
-      if (response.ok) return
+      if (response.ok || (method === 'DELETE' && response.status === 404)) return
       const retriable = response.status === 429 || response.status >= 500
       throw new ScoreTransportError(
         `dsh-plugin-langfuse: Score endpoint returned HTTP ${response.status}`,
@@ -195,7 +258,7 @@ export class LangfuseScoreHttpTransport implements ScoreTransport {
  * I/O and never throws into the trace/coordinator path.
  */
 export class FeedbackScoreSink {
-  private readonly queue: SessionTextScore[] = []
+  private readonly queue: ScoreOperation[] = []
   private readonly transport: ScoreTransport
   private readonly mapperOptions: FeedbackScoreMapperOptions
   private readonly maxQueueSize: number
@@ -235,8 +298,12 @@ export class FeedbackScoreSink {
   accept(record: SessionTelemetryRecord): void {
     try {
       const score = mapFeedbackRecord(record, this.mapperOptions)
-      if (score === undefined) {
-        if (record.channel === 'ledger' && record.attributes['event.type'] === 'feedback/record') {
+      const operation: ScoreOperation | undefined = score === undefined
+        ? mapMessageFeedbackRecord(record, this.mapperOptions) : { kind: 'upsert', score }
+      if (operation === undefined) {
+        // Empty/category-only feedback is a valid V3 request to review the log.
+        if (record.attributes['event.type'] === 'feedback/record' && isObject(record.body) && record.body.text === undefined) return
+        if (record.channel === 'ledger' && ['feedback/record', 'feedback/message-put', 'feedback/message-delete'].includes(String(record.attributes['event.type']))) {
           this._skippedCount += 1
           this.notify({ kind: 'skipped', error: new Error('post-waterfall feedback record was empty or invalid') })
           this.warnOnce('invalid-record', 'dsh-plugin-langfuse: skipped a feedback Score because the post-waterfall record was empty or invalid')
@@ -249,7 +316,7 @@ export class FeedbackScoreSink {
         this.warnOnce('queue-full', 'dsh-plugin-langfuse: feedback Score queue is full; dropping new Scores')
         return
       }
-      this.queue.push(score)
+      this.queue.push(operation)
       this.notify({ kind: 'queued' })
       this.startWorker()
     } catch (error) {
@@ -309,10 +376,14 @@ export class FeedbackScoreSink {
     }
   }
 
-  private async deliver(score: SessionTextScore): Promise<void> {
+  private async deliver(operation: ScoreOperation): Promise<void> {
     for (let attempt = 1; attempt <= MAX_SCORE_ATTEMPTS; attempt += 1) {
       try {
-        await this.transport.send(score)
+        if (operation.kind === 'upsert') await this.transport.send(operation.score)
+        else {
+          if (this.transport.delete === undefined) throw new ScoreTransportError('Score transport does not support deletion', false)
+          await this.transport.delete(operation.id)
+        }
         this._deliveredCount += 1
         this.notify({ kind: 'delivered' })
         return

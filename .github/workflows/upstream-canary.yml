@@ -34,6 +34,7 @@ jobs:
       - name: Install the resolved dependency graph
         run: npm install
       - run: npm run typecheck
+      - run: npm run typecheck:tests
       - run: npm test
       - run: npm run build
       - run: npm run test:e2e

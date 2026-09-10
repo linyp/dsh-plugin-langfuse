@@ -78,6 +78,7 @@ function appendTurn(session: Session): void {
     turn: 1,
     step: 1,
     message: ASSISTANT_MESSAGE,
+    stream: [],
     usage: { inputTokens: 11, outputTokens: 3, cacheReadTokens: 2 },
   }, { surfaceOp: 'append' })
   session.append('step/end', { turn: 1, step: 1 })
@@ -183,7 +184,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     gated.ctx.emit('session/event', gated.session, forged)
     expect(gated.pipeline.exporter.getFinishedSpans()).toEqual([])
 
-    recordFeedback(gated.session, 'release this prefix')
+    recordFeedback(gated.session, { text: 'release this prefix' })
     expect(normalize(gated.pipeline.exporter.getFinishedSpans())).toEqual(expected)
     expect(gated.pipeline.exporter.getFinishedSpans().find(span => span.name === 'turn 1')?.spanContext().traceId)
       .toBe(createDshTurnTraceId('feedback-replay', 1))
@@ -191,7 +192,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     // A later feedback with no new trace-producing events advances the
     // canonical cursor but must not replay the already released tree.
     const firstCaptureCount = gated.pipeline.exporter.getFinishedSpans().length
-    recordFeedback(gated.session, 'release nothing new')
+    recordFeedback(gated.session, { text: 'release nothing new' })
     expect(gated.pipeline.exporter.getFinishedSpans()).toHaveLength(firstCaptureCount)
 
     // Continuous capture remains disabled after consent. A later turn stays
@@ -199,7 +200,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     gated.session.append('turn/start', { turn: 2 })
     gated.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
     expect(gated.pipeline.exporter.getFinishedSpans()).toHaveLength(firstCaptureCount)
-    recordFeedback(gated.session, 'release the second turn')
+    recordFeedback(gated.session, { text: 'release the second turn' })
     const afterSecondPrefix = gated.pipeline.exporter.getFinishedSpans()
     expect(afterSecondPrefix).toHaveLength(firstCaptureCount + 1)
     expect(afterSecondPrefix.filter(span => span.name === 'turn 1')).toHaveLength(1)
@@ -230,7 +231,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
       mounted.ctx.emit('session/event', mounted.session, forged)
       expect(mounted.pipeline.exporter.getFinishedSpans()).toEqual([])
 
-      recordFeedback(mounted.session, 'canonical consent')
+      recordFeedback(mounted.session, { text: 'canonical consent' })
       expect(mounted.pipeline.exporter.getFinishedSpans().some(span => span.name === 'turn 1')).toBe(true)
     } finally {
       await mounted.ctx.fiber.dispose()
@@ -291,7 +292,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     mounted.ctx.emit('session/event', mounted.session, forged)
     expect(requests).toHaveLength(0)
 
-    recordFeedback(mounted.session, 'canonical feedback')
+    recordFeedback(mounted.session, { text: 'canonical feedback' })
     await mounted.ctx.fiber.dispose()
 
     expect(requests).toHaveLength(1)
@@ -328,7 +329,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     })
 
     appendTurn(mounted.session)
-    recordFeedback(mounted.session, 'raw secret feedback')
+    recordFeedback(mounted.session, { text: 'raw secret feedback' })
     expect(mounted.pipeline.exporter.getFinishedSpans().length).toBeGreaterThan(0)
     await mounted.ctx.fiber.dispose()
 
@@ -355,7 +356,7 @@ describe('LangfuseSessionTelemetryBackend', () => {
     })
 
     appendTurn(mounted.session)
-    expect(() => recordFeedback(mounted.session, 'must remain local')).not.toThrow()
+    expect(() => recordFeedback(mounted.session, { text: 'must remain local' })).not.toThrow()
     await mounted.ctx.fiber.dispose()
 
     expect(fetcher).not.toHaveBeenCalled()
@@ -369,10 +370,73 @@ describe('LangfuseSessionTelemetryBackend', () => {
       url: 'https://example.invalid/api/public/scores',
     })
     appendTurn(mounted.session)
-    recordFeedback(mounted.session, 'will fail remotely')
+    recordFeedback(mounted.session, { text: 'will fail remotely' })
     expect(mounted.pipeline.exporter.getFinishedSpans().length).toBeGreaterThan(0)
 
     await expect(mounted.ctx.fiber.dispose()).resolves.toBeUndefined()
     expect(fetcher).toHaveBeenCalledOnce()
   })
+  it('releases restored history only after empty canonical feedback and skips inherited child turns', async () => {
+    const mounted = await mount(LangfuseTelemetryMode.FEEDBACK_ONLY)
+    appendTurn(mounted.session)
+    const restored = mounted.ctx.sessions.create(SessionId('restored-feedback'), { seed: mounted.session.snapshotEvents() })
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(0)
+    recordFeedback(restored, {})
+    expect(mounted.pipeline.exporter.getFinishedSpans().filter(s => s.attributes['dsh.session.id'] === 'restored-feedback')).toHaveLength(1)
+    const count = mounted.pipeline.exporter.getFinishedSpans().length
+    const child = mounted.ctx.sessions.fork(restored)
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(count)
+    recordFeedback(child, { category: 'task-result' })
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(count)
+    await mounted.ctx.fiber.dispose()
+  })
+
+  it.each([LangfuseTelemetryMode.FULL, LangfuseTelemetryMode.FEEDBACK_ONLY])('handles cold committed snapshots without duplicate replay in %s', async mode => {
+    const mounted = await mount(mode)
+    const source = new Context()
+    await source.plugin(SessionStore)
+    const cold = source.sessions.create(SessionId('cold-feedback'))
+    appendTurn(cold)
+    recordFeedback(cold, { text: 'cold review' })
+    const inspection = { meta: cold.header, inheritedEventCount: cold.inheritedEventCount, events: cold.snapshotEvents() }
+    const before = structuredClone(inspection)
+    await mounted.ctx.parallel('feedback/committed', inspection)
+    const count = mounted.pipeline.exporter.getFinishedSpans().length
+    expect(count).toBe(2)
+    await mounted.ctx.parallel('feedback/committed', inspection)
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(count)
+    expect(inspection).toEqual(before)
+    await source.fiber.dispose()
+    await mounted.ctx.fiber.dispose()
+  })
+
+  it('gates message feedback, ignores foreign ownership and uses the redacted rating', async () => {
+    const requests: RequestInit[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init) requests.push(init)
+      return new Response('{}', { status: 201 })
+    }))
+    const mounted = await mount(LangfuseTelemetryMode.FEEDBACK_ONLY, { enabled: true, url: 'https://example.invalid/api/public/scores' })
+    appendTurn(mounted.session)
+    const payload = { sessionId: mounted.session.id, item: {
+      messageId: ASSISTANT_MESSAGE.id, rating: 'positive' as const,
+      version: 'revision' as import('@deepseek-ai/dsh-message-feedback').MessageFeedbackVersion,
+      note: 'RAW PRIVATE NOTE', createdAt: 1, updatedAt: 1,
+    } }
+    mounted.session.append('feedback/message-put', { ...payload, sessionId: SessionId('foreign') })
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(0)
+    mounted.ctx.on('session-telemetry/record', (_record, next) => {
+      const r = next()
+      if (r.attributes['event.type'] !== 'feedback/message-put') return r
+      const b = r.body as typeof payload
+      return { ...r, body: { ...b, item: { ...b.item, note: '[redacted]' } } }
+    })
+    mounted.session.append('feedback/message-put', payload)
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(2)
+    await mounted.ctx.fiber.dispose()
+    expect(requests).toHaveLength(1)
+    expect(String(requests[0]!.body)).not.toContain('RAW PRIVATE NOTE')
+    expect(JSON.parse(String(requests[0]!.body))).toMatchObject({ value: 'positive', comment: '[redacted]' })
+  })
+
 })
