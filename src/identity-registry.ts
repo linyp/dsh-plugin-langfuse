@@ -52,7 +52,7 @@ interface SessionIdentity {
 export interface ForkLinkResolution {
   parentId?: string
   seedLength?: number
-  /** Trace ID of the latest completed parent turn before the seed boundary. */
+  /** Trace ID of the latest parent turn started before the seed boundary. */
   parentTraceId?: string
   /** Exported parent root context used to construct an OTel Link. */
   parentSpanContext?: SpanContext
@@ -184,8 +184,9 @@ export class TelemetryIdentityRegistry {
   }
 
   /**
-   * Resolve the latest completed parent turn strictly before the child's
-   * inherited seed boundary. Missing/evicted state keeps raw lineage but never
+   * Resolve the latest parent turn started strictly before the child's
+   * inherited seed boundary, including V4 forks inside open turns.
+   * Missing/evicted state keeps raw lineage but never
    * fabricates a SpanContext.
    */
   resolveForkLink(dshSessionId: string): ForkLinkResolution | undefined {
@@ -203,9 +204,8 @@ export class TelemetryIdentityRegistry {
     if (parent === undefined) return base
     let boundaryTurn: TurnIdentity | undefined
     for (const candidate of parent.turns.values()) {
-      if (candidate.endSeq === undefined || candidate.endSeq >= child.seedLength) continue
-      const previousEndSeq = boundaryTurn?.endSeq
-      if (previousEndSeq === undefined || candidate.endSeq > previousEndSeq) boundaryTurn = candidate
+      if (candidate.startSeq >= child.seedLength) continue
+      if (boundaryTurn === undefined || candidate.startSeq > boundaryTurn.startSeq) boundaryTurn = candidate
     }
     if (boundaryTurn === undefined) return base
 

@@ -13,6 +13,7 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from '@opentelemetry/sdk-trace-base'
+import { createDeveloperMessage, createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionTelemetryRecord } from '@deepseek-ai/dsh-session-telemetry'
 import {
   createDshCompactionTraceId,
@@ -57,6 +58,41 @@ describe('SessionSpanFolder', () => {
     return new Map(exporter.getFinishedSpans().map(span => [span.name, span]))
   }
 
+  it.each([
+    { content: [], isError: false },
+    { content: [], isError: true },
+    { content: [{ type: 'text' as const, text: 'first' }, { type: 'text' as const, text: 'second' }], isError: false },
+  ])('settles a V4 tool message at its result time with payload %j', ({ content, isError }) => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('tool/call', 1, 1010, { turn: 1, step: 1, callId: 'v4-call', name: 'probe', arguments: '{}' }))
+    folder.fold(ledger('tool/result', 2, 1020, { turn: 1, step: 1,
+      message: createToolResultMessage({ callId: ToolCallId('v4-call'), content, isError }),
+    }))
+    const tool = spansByName().get('tool probe')!
+    expect(tool).toBeDefined()
+    expect(millis(tool.endTime)).toBe(1020)
+    expect(JSON.parse(String(tool.attributes['langfuse.observation.output']))).toEqual(content)
+    expect(tool.attributes['dsh.tool.outcome']).toBe(isError ? 'error' : 'success')
+    expect(tool.status.code).toBe(isError ? SpanStatusCode.ERROR : SpanStatusCode.UNSET)
+    folder.fold(ledger('turn/end', 3, 1100, { turn: 1, reason: { kind: 'completed' } }))
+    expect(exporter.getFinishedSpans().filter(span => span.name === 'tool probe')).toHaveLength(1)
+  })
+
+  it('retains V4 developer events without exporting their content or tool definitions', () => {
+    folder.fold(ledger('turn/start', 0, 1000, { turn: 1 }))
+    folder.fold(ledger('step/start', 1, 1010, { turn: 1, step: 1 }))
+    for (const [index, type] of (['tool-addition', 'tool-removal'] as const).entries()) {
+      folder.fold(ledger('developer/message', index + 2, 1020 + index, { turn: 1, step: 1,
+        message: createDeveloperMessage({ source: { kind: 'user' }, content: [{ type, toolName: 'private-tool-name' }] }),
+      }))
+    }
+    folder.fold(ledger('step/end', 4, 1050, { turn: 1, step: 1 }))
+    folder.fold(ledger('turn/end', 5, 1100, { turn: 1, reason: { kind: 'completed' } }))
+    const turn = spansByName().get('turn 1')!
+    expect(turn.events.filter(event => event.name === 'developer/message')).toHaveLength(2)
+    expect(JSON.stringify({ attributes: turn.attributes, events: turn.events })).not.toContain('private-tool-name')
+  })
+
   it('folds one turn into a turn/generation/tool span tree with record-time stamps', () => {
     folder.fold(ledger('request/header', 1, 1_000, HEADER))
     folder.fold(ledger('turn/start', 2, 1_010, { turn: 1 }))
@@ -74,7 +110,7 @@ describe('SessionSpanFolder', () => {
     folder.fold(ledger('tool/result', 9, 2_500, {
       turn: 1,
       step: 0,
-      message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call-1', content: [{ type: 'text', text: 'ok' }] }] },
+      message: createToolResultMessage({ callId: ToolCallId('call-1'), content: [{ type: 'text', text: 'ok' }], isError: false }),
     }))
     folder.fold(ledger('turn/end', 10, 3_000, { turn: 1, reason: { kind: 'completed' } }))
 
@@ -142,7 +178,7 @@ describe('SessionSpanFolder', () => {
     folder.fold(ledger('tool/result', 3, 1_020, {
       turn: 1,
       step: 0,
-      message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call-1', content: [], isError: true }] },
+      message: createToolResultMessage({ callId: ToolCallId('call-1'), content: [], isError: true }),
     }, 'error'))
     folder.fold(ledger('turn/end', 4, 1_030, { turn: 1, reason: { kind: 'error' } }, 'error'))
 
@@ -478,7 +514,7 @@ describe('SessionSpanFolder', () => {
     correlated.fold(ledger('tool/result', 4, 1_030, {
       turn: 1,
       step: 0,
-      message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call-1', content: [] }] },
+      message: createToolResultMessage({ callId: ToolCallId('call-1'), content: [], isError: false }),
     }))
     correlated.fold(ledger('step/end', 5, 1_040, { turn: 1, step: 0 }))
     correlated.fold(ledger('turn/end', 6, 1_050, { turn: 1, reason: { kind: 'completed' } }))
@@ -584,7 +620,7 @@ describe('SessionSpanFolder', () => {
     small.fold(ledger('tool/result', 3, 1_020, {
       turn: 1,
       step: 0,
-      message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call-1', content: [{ type: 'text', text: 'y'.repeat(500) }] }] },
+      message: createToolResultMessage({ callId: ToolCallId('call-1'), content: [{ type: 'text', text: 'y'.repeat(500) }], isError: false }),
     }))
     small.fold(ledger('turn/end', 4, 1_030, { turn: 1, reason: { kind: 'completed' } }))
 
@@ -892,9 +928,9 @@ describe('SessionSpanFolder', () => {
     metadataFolder.fold(ledger('tool/result', 3, 1_020, {
       turn: 1,
       step: 1,
-      message: { role: 'user', content: [{
-        type: 'tool-result', toolCallId: 'call-1', content: [{ type: 'text', text: 'denied' }], isError: true,
-      }] },
+      message: createToolResultMessage({
+        callId: ToolCallId('call-1'), content: [{ type: 'text', text: 'denied' }], isError: true,
+      }),
       error: { name: 'ToolExecutionError', code: 'PERMISSION_DENIED' },
       meta: { safe: 'visible', nested: { count: 2 }, secret: 'hidden' },
     }, 'error'))

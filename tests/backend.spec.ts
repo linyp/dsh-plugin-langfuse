@@ -38,7 +38,8 @@ vi.mock('../src/otel.ts', async (importOriginal) => {
 })
 
 import { Context } from '@deepseek-ai/cordis'
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { imageOffloadProjection } from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import SessionStore, { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { recordFeedback } from '@deepseek-ai/dsh-command-feedback'
 import {
@@ -70,9 +71,16 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function appendTurn(session: Session): void {
+function appendTurn(session: Session, offloadImage = false): void {
   session.append('turn/start', { turn: 1 })
-  session.append('user/message', USER_MESSAGE, { surfaceOp: 'append' })
+  const input = session.append('user/message', offloadImage ? createUserMessage({
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'hello' }, {
+      type: 'image',
+      attachment: { attachmentId: `sha256:${'a'.repeat(64)}` as never, mediaType: 'image/png', bytes: 1, width: 1, height: 1 },
+    }],
+  }) : USER_MESSAGE, { surfaceOp: 'append' })
+  if (offloadImage) session.append('image/offload', { targets: [{ seq: input.seq, imageIndexes: [0] }] })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('assistant/message', {
     turn: 1,
@@ -391,12 +399,14 @@ describe('LangfuseSessionTelemetryBackend', () => {
     await mounted.ctx.fiber.dispose()
   })
 
-  it.each([LangfuseTelemetryMode.FULL, LangfuseTelemetryMode.FEEDBACK_ONLY])('handles cold committed snapshots without duplicate replay in %s', async mode => {
+  it.each([LangfuseTelemetryMode.FULL, LangfuseTelemetryMode.FEEDBACK_ONLY])('replays cold image-offload snapshots with host projections without duplicates in %s', async mode => {
     const mounted = await mount(mode)
+    mounted.ctx.sessions.registerMessageProjection(imageOffloadProjection)
     const source = new Context()
     await source.plugin(SessionStore)
+    source.sessions.registerMessageProjection(imageOffloadProjection)
     const cold = source.sessions.create(SessionId('cold-feedback'))
-    appendTurn(cold)
+    appendTurn(cold, true)
     recordFeedback(cold, { text: 'cold review' })
     const inspection = { meta: cold.header, inheritedEventCount: cold.inheritedEventCount, events: cold.snapshotEvents() }
     const before = structuredClone(inspection)
@@ -407,6 +417,32 @@ describe('LangfuseSessionTelemetryBackend', () => {
     expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(count)
     expect(inspection).toEqual(before)
     await source.fiber.dispose()
+    await mounted.ctx.fiber.dispose()
+  })
+
+  it.each([LangfuseTelemetryMode.FULL, LangfuseTelemetryMode.FEEDBACK_ONLY])('does not export inherited open-turn work or synthetic fork closers in %s', async mode => {
+    const mounted = await mount(mode)
+    const parent = mounted.session
+    parent.append('turn/start', { turn: 1 })
+    parent.append('step/start', { turn: 1, step: 1 })
+    parent.append('tool/call', { turn: 1, step: 1, callId: ToolCallId('pending'), name: 'bash', arguments: '{}' })
+    const child = mounted.ctx.sessions.fork(parent)
+    expect(child.firstLifecycleSeq).toBe(child.inheritedEventCount)
+    expect(child.snapshotEvents().some(event => event.type === 'turn/end' && event.data.reason.kind === 'forked')).toBe(true)
+    recordFeedback(child, {})
+    expect(mounted.pipeline.exporter.getFinishedSpans()).toHaveLength(0)
+    child.append('turn/start', { turn: 2 })
+    child.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    recordFeedback(child, {})
+    const spans = mounted.pipeline.exporter.getFinishedSpans()
+    expect(spans.map(span => span.name)).toEqual(['turn 2'])
+    expect(spans[0]!.attributes).toMatchObject({ 'dsh.session.id': child.id, 'dsh.session.parent_id': parent.id })
+    if (mode === LangfuseTelemetryMode.FULL) {
+      expect(spans[0]!.links[0]?.context.traceId).toBe(createDshTurnTraceId(parent.id, 1))
+    } else {
+      // Parent consent was never granted, so no exported parent context exists.
+      expect(spans[0]!.links).toEqual([])
+    }
     await mounted.ctx.fiber.dispose()
   })
 

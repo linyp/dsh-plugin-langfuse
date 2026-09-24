@@ -4,15 +4,16 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import MessageFeedback from '@deepseek-ai/dsh-message-feedback'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { imageOffloadProjection } from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import { describe, expect, it, vi } from 'vitest'
 import { createDshMessageScoreId } from '../src/identity.ts'
 
-describe('V3 cold feedback with real persistence and built backend', () => {
-  it('captures one cold history and sends ordered rating updates/deletion without retaining the write lock', async () => {
+describe('V4 cold feedback with real persistence and built backend', () => {
+  it.each(['FULL', 'FEEDBACK_ONLY'] as const)('replays cold image-offload history and ordered rating mutations without retaining the write lock in %s', async mode => {
     const captures: { method: string; path: string; body: Record<string, unknown> }[] = []
     const server = createServer((req, res) => {
       const chunks: Buffer[] = []
@@ -31,21 +32,26 @@ describe('V3 cold feedback with real persistence and built backend', () => {
     try {
       const { LangfuseSessionTelemetryBackend, LangfuseTelemetryMode } = await import(new URL('../lib/index.js', import.meta.url).href) as typeof import('../src/index.ts')
       await ctx.plugin(SessionStore)
+      ctx.sessions.registerMessageProjection(imageOffloadProjection)
       await ctx.plugin(JsonlPersistence, { root, compression: 'none' })
       await ctx.plugin(MessageFeedback, { maxNoteBytes: 2048 })
       await ctx.plugin(LangfuseSessionTelemetryBackend, {
-        mode: LangfuseTelemetryMode.FEEDBACK_ONLY,
+        mode: LangfuseTelemetryMode[mode],
         auth: { publicKey: 'pk-test', secretKey: 'sk-test' },
         exporter: { url: `http://127.0.0.1:${address.port}/api/public/otel/v1/traces` },
         feedbackScores: { enabled: true, url: `http://127.0.0.1:${address.port}/api/public/scores` },
         processor: { scheduledDelayMillis: 10 },
       })
       const id = SessionId('cold-persisted')
-      const session = Session.create(id, [], { id, version: 3, createdAt: Date.now(), isSeeded: false })
+      const session = Session.create(id, [], { id, version: SESSION_FORMAT_VERSION, createdAt: Date.now(), isSeeded: false }, undefined, ctx.sessions.messageProjections)
       const message = createAssistantMessage({ content: [{ type: 'text', text: 'cold answer' }], source: { provider: 'test', model: 'test' } })
       session.append('turn/start', { turn: 1 })
       session.append('step/start', { turn: 1, step: 1 })
-      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'cold question' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      const input = session.append('user/message', createUserMessage({ content: [
+        { type: 'text', text: 'cold question' },
+        { type: 'image', attachment: { attachmentId: `sha256:${'a'.repeat(64)}` as never, mediaType: 'image/png', bytes: 1, width: 1, height: 1 } },
+      ], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('image/offload', { targets: [{ seq: input.seq, imageIndexes: [0] }] })
       session.append('assistant/message', { turn: 1, step: 1, message, stream: [] }, { surfaceOp: 'append' })
       session.append('step/end', { turn: 1, step: 1 })
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })

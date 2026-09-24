@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { composeEntries, evaluatePluginCompatibility, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 
 const root = process.cwd()
 const sourceManifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -70,6 +70,11 @@ try {
   const installedManifest = JSON.parse(readFileSync(join(installedRoot, 'package.json'), 'utf8'))
   assert.equal(installedManifest.version, PACKAGE_VERSION)
   assert.equal(installedManifest.dsh?.bundle?.patch, './cordis.patch.yml')
+  const runtimeVersion = sourceManifest.devDependencies['@deepseek-ai/dsh-session']
+  assert.equal(evaluatePluginCompatibility(installedManifest, {}, runtimeVersion), undefined)
+  const oldRuntime = evaluatePluginCompatibility(installedManifest, {}, '0.1.5-rc.1')
+  assert.equal(oldRuntime?.exempted, false)
+  assert.equal(Object.keys(oldRuntime.peers).length, 6)
   const publicApi = await import(pathToFileURL(join(installedRoot, 'lib/index.js')).href)
   assert.equal(typeof publicApi.createDshTurnTraceId, 'function')
   assert.equal(typeof publicApi.FeedbackScoreSink, 'function')

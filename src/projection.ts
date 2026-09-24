@@ -7,7 +7,7 @@
  * own event/embedded-stream time, so live capture and `FEEDBACK_ONLY` canonical-log replay
  * produce identical trees.
  *
- * V3 emits one record per canonical event and embeds compact deltas in
+ * V4 emits one record per canonical event and embeds compact deltas in
  * assistant settlements. Boundary/tool severity is pre-mapped; model
  * attempt outcomes come from the compact stream's finish record.
  * Records may repeat after a cursor-less re-adoption, so
@@ -1041,10 +1041,10 @@ export class SessionSpanFolder {
 
   private foldToolResult(state: SessionState, record: SessionTelemetryRecord): void {
     const { message, error, meta } = body<'tool/result'>(record)
-    const callId = String(message.content[0].toolCallId)
+    const callId = String(message.toolCallId)
     const tool = state.turn?.tools.get(callId)
     if (tool === undefined) return
-    const isError = message.content[0].isError === true || record.severity === 'error'
+    const isError = message.isError === true || record.severity === 'error'
     const outcome = error?.code === 'TOOL_NOT_STARTED'
       ? 'not-started'
       : error?.code !== undefined && /abort|cancel|interrupt/iu.test(error.code)
@@ -1053,7 +1053,7 @@ export class SessionSpanFolder {
           ? 'error'
           : 'success'
     tool.span.setAttributes({
-      [ATTR_LANGFUSE_OBSERVATION_OUTPUT]: this.clip(message.content[0].content),
+      [ATTR_LANGFUSE_OBSERVATION_OUTPUT]: this.clip(message.content),
       [ATTR_DSH_TOOL_OUTCOME]: outcome,
       ...error?.name === undefined ? {} : { [ATTR_DSH_TOOL_ERROR_NAME]: error.name },
       ...error?.code === undefined ? {} : { [ATTR_DSH_TOOL_ERROR_CODE]: error.code },

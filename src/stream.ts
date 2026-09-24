@@ -1,4 +1,4 @@
-/** Read compact V3 streams without exporting raw provider deltas. */
+/** Read compact canonical streams without exporting raw provider deltas. */
 import {
   assistantStreamFirstTokenTime,
   lastAssistantStreamChunk,

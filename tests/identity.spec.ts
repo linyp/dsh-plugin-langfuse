@@ -248,6 +248,20 @@ describe('TelemetryIdentityRegistry', () => {
     })
   })
 
+  it('links a mid-turn fork to that turn even after the parent continues past the cut', () => {
+    const registry = new TelemetryIdentityRegistry()
+    const first = registry.beginTurn({ dshSessionId: 'parent', turn: 1, startSeq: 0, langfuseSessionId: 'parent' })
+    registry.completeTurn(first, { endSeq: 4, forced: false })
+    const second = registry.beginTurn({ dshSessionId: 'parent', turn: 2, startSeq: 5, langfuseSessionId: 'parent' })
+    const context = { traceId: second.traceId, spanId: '2222222222222222', traceFlags: TraceFlags.SAMPLED }
+    registry.registerRootSpan(second, context)
+    registry.beginTurn({ dshSessionId: 'child', turn: 3, startSeq: 12, langfuseSessionId: 'child', parentId: 'parent', seedLength: 8 })
+    expect(registry.resolveForkLink('child')).toMatchObject({ parentSpanContext: context, linked: true })
+    registry.completeTurn(second, { endSeq: 20, forced: false })
+    registry.beginTurn({ dshSessionId: 'parent', turn: 3, startSeq: 21, langfuseSessionId: 'parent' })
+    expect(registry.resolveForkLink('child')).toMatchObject({ parentSpanContext: context, linked: true })
+  })
+
   it('keeps raw lineage across resume and degrades safely when the parent is missing or evicted', () => {
     const missing = new TelemetryIdentityRegistry()
     missing.beginTurn({

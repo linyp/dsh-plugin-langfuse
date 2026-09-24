@@ -301,7 +301,7 @@ export class FeedbackScoreSink {
       const operation: ScoreOperation | undefined = score === undefined
         ? mapMessageFeedbackRecord(record, this.mapperOptions) : { kind: 'upsert', score }
       if (operation === undefined) {
-        // Empty/category-only feedback is a valid V3 request to review the log.
+        // Empty/category-only feedback is a valid request to review the log.
         if (record.attributes['event.type'] === 'feedback/record' && isObject(record.body) && record.body.text === undefined) return
         if (record.channel === 'ledger' && ['feedback/record', 'feedback/message-put', 'feedback/message-delete'].includes(String(record.attributes['event.type']))) {
           this._skippedCount += 1

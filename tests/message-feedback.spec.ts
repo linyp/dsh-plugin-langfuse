@@ -7,7 +7,7 @@ import { FeedbackScoreSink, LangfuseScoreHttpTransport, mapFeedbackRecord, mapMe
 const options = () => ({ identityRegistry: new TelemetryIdentityRegistry(), mode: 'FEEDBACK_ONLY' as const })
 function record(type: string, body: unknown, seq = 8): SessionTelemetryRecord {
   return { channel: 'ledger', severity: 'info', time: 1000, body,
-    attributes: { 'session.id': 'owner', 'event.type': type, 'event.seq': seq, 'session.format_version': 3 } }
+    attributes: { 'session.id': 'owner', 'event.type': type, 'event.seq': seq, 'session.format_version': 4 } }
 }
 function put(rating: 'positive' | 'negative', seq = 8) {
   return record('feedback/message-put', { sessionId: 'owner', item: {
@@ -15,7 +15,7 @@ function put(rating: 'positive' | 'negative', seq = 8) {
   } }, seq)
 }
 
-describe('V3 feedback Scores', () => {
+describe('V4 feedback Scores', () => {
   it('maps ratings to the configured session with stable message identity across edits', () => {
     const positive = mapMessageFeedbackRecord(put('positive'), { ...options(), staticSessionId: 'host' })
     const negative = mapMessageFeedbackRecord(put('negative', 12), options())
@@ -37,11 +37,12 @@ describe('V3 feedback Scores', () => {
     expect(mapMessageFeedbackRecord(record('feedback/message-put', { sessionId: 'owner', item: { messageId: 'm' } }), options())).toBeUndefined()
   })
 
-  it('separates V3 seq identities from historical scores and keeps feedback category', () => {
+  it('separates V4 seq identities from historical scores and keeps feedback category', () => {
     const score = mapFeedbackRecord(record('feedback/record', { text: 'review', category: 'resource-cost' }), options())!
-    expect(score.id).toBe(createDshFeedbackScoreId('owner', 8, 3))
+    expect(score.id).toBe(createDshFeedbackScoreId('owner', 8, 4))
     expect(score.id).not.toBe(createDshFeedbackScoreId('owner', 8))
-    expect(score.metadata).toMatchObject({ category: 'resource-cost', dshSessionFormatVersion: 3 })
+    expect(score.id).not.toBe(createDshFeedbackScoreId('owner', 8, 3))
+    expect(score.metadata).toMatchObject({ category: 'resource-cost', dshSessionFormatVersion: 4 })
   })
 
   it('treats empty/category-only consent as valid without inventing a text score', async () => {

@@ -1,4 +1,4 @@
-/** Canonical live capture and feedback-authorized V3 history replay. */
+/** Canonical live capture and feedback-authorized V4 history replay. */
 import type { Context } from '@deepseek-ai/cordis'
 import { Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-command-feedback'
@@ -64,7 +64,8 @@ export function installCapture(ctx: Context, sink: SessionTelemetrySink, live: b
     const committed = snapshot.events.at(-1)
     if (committed === undefined) return
     const session = Session.fromRestore(
-      snapshot.meta.id, snapshot.events, snapshot.meta, snapshot.inheritedEventCount, 'detached',
+      snapshot.meta.id, snapshot.events, snapshot.meta, snapshot.inheritedEventCount,
+      'detached', ctx.sessions.messageProjections,
     )
     if (isOwnFeedback(session, committed)) replay.captureSession(session, committed.seq)
   })

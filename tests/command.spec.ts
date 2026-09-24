@@ -45,9 +45,9 @@ function source(status: LangfuseTelemetryStatus = DEGRADED_STATUS): LangfuseStat
 
 describe('langfuse status command', () => {
   it('renders a complete human-readable local snapshot', () => {
-    const report = createLangfuseStatusReport(source(), '0.6.0')
+    const report = createLangfuseStatusReport(source(), '0.7.0')
     expect(formatLangfuseStatus(report)).toBe([
-      'dsh-plugin-langfuse 0.6.0',
+      'dsh-plugin-langfuse 0.7.0',
       'overall=degraded sharing=full observedAt=2026-08-21T01:02:03.000Z',
       'traces=degraded sdkQueue=unknown',
       '  batches: succeeded=2 failed=1',
@@ -60,19 +60,19 @@ describe('langfuse status command', () => {
   })
 
   it('returns the stable report envelope as JSON', () => {
-    const result = executeLangfuseCommand(' status --json ', source(), '0.6.0')
+    const result = executeLangfuseCommand(' status --json ', source(), '0.7.0')
     expect(result.kind).toBe('success')
     if (result.kind !== 'success' || result.text === undefined) throw new Error('missing JSON status result')
     expect(JSON.parse(result.text)).toEqual({
       plugin: 'dsh-plugin-langfuse',
-      version: '0.6.0',
+      version: '0.7.0',
       sharing: 'full',
       ...DEGRADED_STATUS,
     })
   })
 
   it.each(['', 'status extra', '--json', 'health'])('rejects unsupported arguments %j', (rawInput) => {
-    expect(executeLangfuseCommand(rawInput, source(), '0.6.0')).toEqual({
+    expect(executeLangfuseCommand(rawInput, source(), '0.7.0')).toEqual({
       kind: 'error',
       text: LANGFUSE_STATUS_USAGE,
     })
@@ -102,7 +102,7 @@ describe('langfuse status command', () => {
     if (text === undefined) throw new Error('missing command result text')
     expect(JSON.parse(text)).toMatchObject({
       plugin: 'dsh-plugin-langfuse',
-      version: '0.6.0',
+      version: '0.7.0',
       sharing: 'disabled',
       state: 'disabled',
       traces: { state: 'disabled', queuedBySdk: 'unknown' },

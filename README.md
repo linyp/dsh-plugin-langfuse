@@ -61,7 +61,7 @@ Or as an explicit `cordis.yml` row:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `FULL` exports every session live; `FEEDBACK_ONLY` replays and exports the canonical session log only when the user records feedback; `DISABLED` (default) constructs nothing and nothing leaves the process. FULL is this plugin's continuous tracing mode; Harness 0.1.5's official OTLP-logs backend offers FEEDBACK_ONLY and DISABLED. |
+| `mode` | `FULL` exports every session live; `FEEDBACK_ONLY` replays and exports the canonical session log only when the user records feedback; `DISABLED` (default) constructs nothing and nothing leaves the process. FULL is this plugin's continuous tracing mode; Harness 0.1.7's official OTLP-logs backend offers FEEDBACK_ONLY and DISABLED. |
 | `exporter` | The complete `OTLPExporterNodeConfigBase` object, passed to the OTLP/HTTP trace exporter. `url` is required outside `DISABLED` and must be the **full traces path** (`…/api/public/otel/v1/traces`). The plugin defaults an `x-langfuse-ingestion-version: 4` header — without it new spans do not land on Langfuse's v4 data model in real time. An explicit entry (any casing) wins, whether supplied in a plain `exporter.headers` object or returned by a `HeadersFactory`. |
 | `auth` | Langfuse project key pair, turned into the endpoint's Basic-auth header. Mutually exclusive with an explicit `exporter.headers` authorization; uploading modes require exactly one of the two. |
 | `correlation` | Host-identity correlation: `userId`/`sessionId` stamped as `langfuse.user.id`/`langfuse.session.id` on every exported span so an embedding host's traces and this plugin's group under one Langfuse user/session. See [Correlating with an embedding host](#correlating-with-an-embedding-host). |
@@ -116,7 +116,7 @@ config:
 | `llm/retry` / `llm/retry-started` | structured scheduled/started events on the existing generation, including retry id/attempt/policy/delay and clipped failure details; no synthetic generation is created because the current Harness event contract provides no per-attempt usage lifecycle |
 | `assistant/message.stream` | `langfuse.observation.completion_start_time` from the first token of the committed message, using original stream timestamps |
 | `assistant/attempt` | bounded attempt metadata on the step generation; known usage is included once, with terminal outcome retained |
-| `system/message` | event type/sequence only; system prompt text is not exported |
+| `system/message` / `developer/message` | event type/sequence only; system prompt text, developer content and tool definitions are not exported |
 | `tool/call` + `tool/result` | tool span (arguments as input, the full result content array as output, structured error name/code/outcome, `isError` → status ERROR; private `meta` is omitted unless allowlisted) |
 | `approval/asked` + `approval/decided` | timed internal approval span under the corresponding tool when `callId` resolves, otherwise under the current generation/turn; incomplete approvals are force-closed as ERROR |
 | `user/message` | aggregate root observation input according to `content.turnInputMode`; deprecated trace input is retained for legacy evaluator compatibility |
@@ -124,7 +124,7 @@ config:
 | `session/end-seed` | closes compactions inherited without a matching end at the seed boundary and marks them incomplete/ERROR |
 | `feedback/record` | session-level `dsh_user_feedback` TEXT Score for post-waterfall text; category metadata is retained; absent text still authorizes replay without creating a TEXT Score |
 | `feedback/message-put` / `feedback/message-delete` | session-level `dsh_message_feedback` CATEGORICAL rating (`positive` / `negative`) keyed by the owning session and message; edits upsert and removals delete the same Score ID |
-| forked child session | independent child turn trace plus queryable parent/seed metadata; an OTel Link points to the completed parent turn when its in-process context is retained |
+| forked child session | independent child turn trace plus queryable parent/seed metadata; an OTel Link points to the parent turn at the fork boundary when its in-process context is retained |
 | `agent-error` ops record | `agent-error` span event + status ERROR on the open turn |
 | `compaction/start` + `compaction/summary` + `compaction/end` | one **generation** spanning the whole compaction transaction; child of its owning turn when available, otherwise a stable standalone trace; includes provider/model/usage and shadowed range/count/token statistics |
 | `compaction/prune` | point-in-time span event with the pruned range/count/token statistics |
@@ -156,7 +156,7 @@ The trace pipeline is the plain OTel traces SDK (`BasicTracerProvider` → `Batc
 The seam's records mirror session-log events one-to-one; Langfuse needs trace → observation hierarchy. `SessionSpanFolder` is a state machine keyed by `(session.id, turn, step, compactionId)` that folds records into open OTel spans. Its contract-critical choices:
 
 - **Timestamps come from canonical record/embedded-stream times, never the replay wall clock**, so live capture and `FEEDBACK_ONLY` canonical-log replay produce identical trees (span start/end times are explicit — the OTel API supports historical stamps).
-- **V3 capture mirrors canonical events one-for-one**. Raw deltas live inside `assistant/message.stream` or `assistant/attempt.stream`; the plugin reads timing, finish and usage without exporting the raw stream. `completion_start_time` describes the committed message, while failed attempts keep their own first-token timestamp as event metadata. Empty/redacted streams do not acquire invented timing.
+- **V4 capture mirrors canonical events one-for-one**. Raw deltas live inside `assistant/message.stream` or `assistant/attempt.stream`; the plugin reads timing, finish and usage without exporting the raw stream. `completion_start_time` describes the committed message, while failed attempts keep their own first-token timestamp as event metadata. Empty/redacted streams do not acquire invented timing.
 - **Boundary/tool severity uses the seam's mapped value**. Model attempt results are read from their embedded finish records; only the final settlement determines generation failure, so a successful retry clears the intermediate failure outcome.
 - **Tool spans are children of their step's generation span**: the harness defines a step as one model request *plus the tools it calls* — `tool/call` and `tool/result` land inside the step's boundaries — so the generation span temporally contains its tool executions. A call whose step is no longer open (crash-window replay) falls back to the turn span.
 - **Overall turn input/output live on the root observation for Langfuse v4**: `user/message` supplies its input, and each completed assistant message replaces its output so the final message remains at turn end. Deprecated `langfuse.trace.input/output` aliases are emitted only for legacy trace-level evaluator compatibility.
@@ -168,7 +168,7 @@ The seam's records mirror session-log events one-to-one; Langfuse needs trace �
 
 - Versioned SHA-256 identities derived from `(dsh session id, turn)` and `(dsh session id, compaction id)` supply stable 32-hex Trace IDs across live export and `FEEDBACK_ONLY` replay. A valid W3C `traceparent` still wins for distributed tracing; the deterministic ID remains queryable metadata.
 - Session remarks become `dsh_user_feedback` TEXT Scores; message ratings become `dsh_message_feedback` CATEGORICAL Scores with `dshMessageId` metadata. Both use a bounded single-worker queue. Message edits and deletions remain ordered behind earlier retries. Ratings are attached to the resolved Langfuse session, not a fabricated observation. Notes are clipped to 500 characters and categories are retained.
-- Every child turn carries direct parent session, seed boundary, and resolved parent Trace ID metadata. If the completed parent root SpanContext remains in the bounded in-process registry, the child root also contains one OTel Link. Missing/evicted/cross-process parents degrade to metadata with `dsh.lineage.linked=false`; no context is fabricated.
+- Every child turn carries direct parent session, seed boundary, and resolved parent Trace ID metadata. If the parent root SpanContext at the fork boundary remains in the bounded in-process registry, the child root also contains one OTel Link. Missing/evicted/cross-process parents degrade to metadata with `dsh.lineage.linked=false`; no context is fabricated.
 
 ### 5. Delivery semantics: at-most-once handoff, duplicates possible
 
@@ -198,9 +198,9 @@ npm run test:e2e:cloud         # opt-in real Langfuse round trip; loads credenti
 npm run test:package           # npm pack + empty-consumer install/import + bundle composition
 ```
 
-The e2e follows the official repository's REAL-composition pattern (`@deepseek-ai/dsh-app-boot` + `@deepseek-ai/dsh-loader-smoke`): the fixture `cordis.yml` loads the **built** `lib/index.js` — the same file a deployment loads — and assertions run against the wire, including compact V3 first-token timing, retry payloads, approval/tool-error metadata, a complete standalone compaction, and a seed-boundary orphan compaction, not against internals.
+The e2e follows the official repository's REAL-composition pattern (`@deepseek-ai/dsh-app-boot` + `@deepseek-ai/dsh-loader-smoke`): the fixture `cordis.yml` loads the **built** `lib/index.js` — the same file a deployment loads — and assertions run against the wire, including compact stream first-token timing, retry payloads, approval/tool-error metadata, a complete standalone compaction, and a seed-boundary orphan compaction, not against internals.
 
-The cold-feedback E2E uses the real JSONL persistence and message-feedback service with the built backend: it verifies history replay, ordered rating create/edit/delete over HTTP, duplicate suppression and write-handle release. Unit regressions additionally cover empty/category-only consent, restored/forked sessions, forged events, waterfall redaction, failed/retried/cancelled attempts and V3 Score identities.
+The cold-feedback E2E uses the real JSONL persistence and message-feedback service with the built backend: it verifies V4 image-offload history replay in both FULL and FEEDBACK_ONLY, ordered rating create/edit/delete over HTTP, duplicate suppression and write-handle release. Unit regressions additionally cover empty/category-only consent, restored sessions, mid-turn forks with parent links, developer-content omission, empty/multi-block V4 tool results, forged events, waterfall redaction, failed/retried/cancelled attempts and format-versioned Score identities.
 
 The status-command suite exercises human and JSON rendering, strict argument handling, Harness command registration, `recordInput: false`, disabled-mode diagnostics, and a headless composition without the optional command service. A separate local e2e drives the real `OTLPTraceExporter` and `BatchSpanProcessor` through an HTTP 503 followed by a 200 response and verifies the public backend status transition from degraded to healthy. The backend unit suite independently locks the observer-to-`status()` wiring.
 
@@ -208,7 +208,7 @@ The status-command suite exercises human and JSON rendering, strict argument han
 
 ## Version compatibility
 
-DeepSeek Harness is in developer preview with no compatibility promises; this plugin pins exact `@deepseek-ai/dsh-*` versions.
+DeepSeek Harness is in developer preview with no compatibility promises; this plugin pins exact `@deepseek-ai/dsh-*` versions. Runtime DSH packages are declared as peers so Harness can reject mismatched versions before loading the plugin; development dependencies use the same versions.
 
 | dsh-plugin-langfuse | @deepseek-ai/dsh-* |
 |---|---|
@@ -220,16 +220,17 @@ DeepSeek Harness is in developer preview with no compatibility promises; this pl
 | 0.5.1 | 0.1.1-rc.1 |
 | 0.5.2 | 0.1.2-rc.1 |
 | 0.6.0 | 0.1.5-rc.1 |
+| 0.7.0 | 0.1.7-rc.1 |
 
 The separate **Upstream compatibility canary** workflow resolves every `@deepseek-ai/*` dependency to its newest published version. Pull requests and `main` pushes are advisory; the weekly schedule and manual dispatch are strict and run source/test typechecks, unit tests, build, REAL-composition e2e, and package smoke. Failed runs retain the resolved manifest and lockfile for reproduction.
 
-### Upgrading from 0.5.2
+### Upgrading from 0.6.0
 
-Use matching versions of the Harness and plugin; 0.6.0 targets `@deepseek-ai/dsh-*` **0.1.5-rc.1**. Update the plugin bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.6.0`, restart the Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.5.2 with Harness 0.1.2-rc.1.
+Plugin 0.7.0 targets `@deepseek-ai/dsh-*` **0.1.7-rc.1** (Session V4). Update the bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.7.0`, restart Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.6.0 with Harness 0.1.5-rc.1 and 0.5.2 with Harness 0.1.2-rc.1.
 
-Harness owns log migration to Session V3 and preserves prior generations; upgraded logs cannot be read by the older runtime. The plugin consumes the current canonical events and does not rewrite stored logs. Turn/compaction Trace ID algorithms remain unchanged. Session TEXT Score IDs now include the source format version to prevent collisions when migration renumbers event sequences; an old exported remark may therefore appear as a separate Score after migration/replay. The legacy two-argument `createDshFeedbackScoreId` API retains its old vectors.
+Harness owns log migration to Session V4 and preserves prior generations; upgraded logs cannot be read by the older runtime. The plugin consumes the current canonical events and does not rewrite stored logs. Turn/compaction Trace ID algorithms remain unchanged. Session TEXT Score IDs include the source format version to prevent collisions when migration renumbers event sequences; an old exported remark may therefore appear as a separate Score after migration/replay. The legacy two-argument `createDshFeedbackScoreId` API retains its old vectors.
 
-`FEEDBACK_ONLY` includes restored history through the new, canonical feedback event, including category-only or empty session remarks and message-rating mutations. Cold message feedback is handled through `feedback/committed`; its borrowed snapshot is cloned and only queued for export, without opening another write handle or waiting for network. Fork-inherited events are not exported as child-owned observations or Scores, and inherited/foreign feedback cannot authorize child capture. FULL follows live events and handles cold feedback, but does not automatically backfill every resumed log. DISABLED builds no exporters.
+`FEEDBACK_ONLY` includes restored history through the new, canonical feedback event, including category-only or empty session remarks and message-rating mutations. Cold message feedback is handled through `feedback/committed`; its borrowed snapshot is cloned and restored with the host's registered message projections (including `image/offload`), then only queued for export, without opening another write handle or waiting for network. Fork-inherited events and synthetic V4 fork closers are not exported as new child turns or tool observations, and inherited/foreign feedback cannot authorize child capture. FULL follows live events and handles cold feedback, but does not automatically backfill every resumed log. DISABLED builds no exporters.
 
 A bounded 1,024-session/format handoff cursor suppresses repeated cold snapshots in one backend lifetime. It is not persisted and marks handoff, not delivery: eviction, restart, HMR, or migration may replay data. Message-rating upserts/deletes use a stable owning-session/message ID. No durable outbox or cross-process exactly-once guarantee is provided.
 

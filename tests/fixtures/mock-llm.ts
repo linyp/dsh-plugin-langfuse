@@ -33,7 +33,7 @@ class LangfuseMockAdapter extends LlmAdapter {
   }
 
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    const toolResult = options.messages.at(-1)?.content.find(block => block.type === 'tool-result')
+    const toolResult = options.messages.findLast(message => message.role === 'tool')
     if (toolResult === undefined) {
       const args = JSON.stringify({ command: 'printf LANGFUSE_TOOL_ROUND_TRIP', description: 'Prove the tool round trip.' })
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
