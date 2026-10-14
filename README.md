@@ -61,7 +61,7 @@ Or as an explicit `cordis.yml` row:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `FULL` exports every session live; `FEEDBACK_ONLY` replays and exports the canonical session log only when the user records feedback; `DISABLED` (default) constructs nothing and nothing leaves the process. FULL is this plugin's continuous tracing mode; Harness 0.1.7's official OTLP-logs backend offers FEEDBACK_ONLY and DISABLED. |
+| `mode` | `FULL` exports every session live; `FEEDBACK_ONLY` replays and exports the canonical session log only when the user records feedback; `DISABLED` (default) constructs nothing and nothing leaves the process. FULL is this plugin's continuous tracing mode; Harness 0.2.0's official OTLP-logs backend offers FEEDBACK_ONLY and DISABLED. |
 | `exporter` | The complete `OTLPExporterNodeConfigBase` object, passed to the OTLP/HTTP trace exporter. `url` is required outside `DISABLED` and must be the **full traces path** (`…/api/public/otel/v1/traces`). The plugin defaults an `x-langfuse-ingestion-version: 4` header — without it new spans do not land on Langfuse's v4 data model in real time. An explicit entry (any casing) wins, whether supplied in a plain `exporter.headers` object or returned by a `HeadersFactory`. |
 | `auth` | Langfuse project key pair, turned into the endpoint's Basic-auth header. Mutually exclusive with an explicit `exporter.headers` authorization; uploading modes require exactly one of the two. |
 | `correlation` | Host-identity correlation: `userId`/`sessionId` stamped as `langfuse.user.id`/`langfuse.session.id` on every exported span so an embedding host's traces and this plugin's group under one Langfuse user/session. See [Correlating with an embedding host](#correlating-with-an-embedding-host). |
@@ -221,12 +221,13 @@ DeepSeek Harness is in developer preview with no compatibility promises; this pl
 | 0.5.2 | 0.1.2-rc.1 |
 | 0.6.0 | 0.1.5-rc.1 |
 | 0.7.0 | 0.1.7-rc.1 |
+| 0.8.0 | 0.2.0-rc.2 |
 
 The separate **Upstream compatibility canary** workflow resolves every `@deepseek-ai/*` dependency to its newest published version. Pull requests and `main` pushes are advisory; the weekly schedule and manual dispatch are strict and run source/test typechecks, unit tests, build, REAL-composition e2e, and package smoke. Failed runs retain the resolved manifest and lockfile for reproduction.
 
-### Upgrading from 0.6.0
+### Upgrading from 0.7.0
 
-Plugin 0.7.0 targets `@deepseek-ai/dsh-*` **0.1.7-rc.1** (Session V4). Update the bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.7.0`, restart Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.6.0 with Harness 0.1.5-rc.1 and 0.5.2 with Harness 0.1.2-rc.1.
+Plugin 0.8.0 targets `@deepseek-ai/dsh-*` **0.2.0-rc.2**. Update the bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.8.0`, restart Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.7.0 with Harness 0.1.7-rc.1, 0.6.0 with 0.1.5-rc.1, and 0.5.2 with 0.1.2-rc.1.
 
 Harness owns log migration to Session V4 and preserves prior generations; upgraded logs cannot be read by the older runtime. The plugin consumes the current canonical events and does not rewrite stored logs. Turn/compaction Trace ID algorithms remain unchanged. Session TEXT Score IDs include the source format version to prevent collisions when migration renumbers event sequences; an old exported remark may therefore appear as a separate Score after migration/replay. The legacy two-argument `createDshFeedbackScoreId` API retains its old vectors.
 

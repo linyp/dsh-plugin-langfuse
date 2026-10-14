@@ -61,7 +61,7 @@ bundle 层和环境变量都在启动时读取：安装后必须重启已在运�
 
 | 字段 | 含义 |
 |---|---|
-| `mode` | `FULL` 实时导出每个会话；`FEEDBACK_ONLY` 仅在用户记录反馈时重放并导出 canonical 会话日志；`DISABLED`（默认）不构造任何东西，没有数据离开进程。FULL 是本插件的持续追踪模式；Harness 0.1.7 官方 OTLP-logs 后端仅提供 FEEDBACK_ONLY 和 DISABLED。 |
+| `mode` | `FULL` 实时导出每个会话；`FEEDBACK_ONLY` 仅在用户记录反馈时重放并导出 canonical 会话日志；`DISABLED`（默认）不构造任何东西，没有数据离开进程。FULL 是本插件的持续追踪模式；Harness 0.2.0 官方 OTLP-logs 后端仅提供 FEEDBACK_ONLY 和 DISABLED。 |
 | `exporter` | 完整的 `OTLPExporterNodeConfigBase` 对象，传给 OTLP/HTTP trace exporter。非 `DISABLED` 模式下 `url` 必填，且必须是**完整的 traces 路径**（`…/api/public/otel/v1/traces`）。插件默认附带 `x-langfuse-ingestion-version: 4` 请求头——缺少它新 span 不会实时进入 Langfuse 的 v4 数据模型。无论显式条目来自普通 `exporter.headers` 对象还是 `HeadersFactory` 的返回值，均按任意大小写识别并优先采用。 |
 | `auth` | Langfuse 项目密钥对，转换为端点的 Basic-auth 请求头。与显式的 `exporter.headers` authorization 互斥；上传模式要求两者恰好提供其一。 |
 | `correlation` | 宿主身份关联：`userId`/`sessionId` 以 `langfuse.user.id`/`langfuse.session.id` 盖在每个导出 span 上，让嵌入方宿主的 trace 和本插件的 trace 归入同一个 Langfuse user/session。见[与嵌入宿主关联](#与嵌入宿主关联)。 |
@@ -221,12 +221,13 @@ DeepSeek Harness 处于 developer preview，无兼容承诺；本插件精确锁
 | 0.5.2 | 0.1.2-rc.1 |
 | 0.6.0 | 0.1.5-rc.1 |
 | 0.7.0 | 0.1.7-rc.1 |
+| 0.8.0 | 0.2.0-rc.2 |
 
 独立的 **Upstream compatibility canary** 工作流会把所有 `@deepseek-ai/*` 依赖解析到最新发布版本。Pull request 与 `main` push 只做预警；每周定时和手动触发严格失败，并依次运行源码及测试类型检查、单测、构建、REAL-composition e2e 与 package smoke。失败运行会保留解析后的 manifest 和 lockfile，便于复现。
 
-### 从 0.6.0 升级
+### 从 0.7.0 升级
 
-插件 0.7.0 面向 `@deepseek-ai/dsh-*` **0.1.7-rc.1**（Session V4）。通过 `dsh plugin --profile web add dsh-plugin-langfuse@0.7.0` 更新 bundle，带上 Langfuse 环境变量重启 Harness，再检查 `dsh --profile web --dump-config` 和 `/langfuse status --json`。源码用户先构建匹配的 Harness 版本，再以 `pnpm dsh …` 执行相同命令。Harness 0.1.5-rc.1 应继续使用插件 0.6.0，Harness 0.1.2-rc.1 应继续使用插件 0.5.2。
+插件 0.8.0 面向 `@deepseek-ai/dsh-*` **0.2.0-rc.2**。通过 `dsh plugin --profile web add dsh-plugin-langfuse@0.8.0` 更新 bundle，带上 Langfuse 环境变量重启 Harness，再检查 `dsh --profile web --dump-config` 和 `/langfuse status --json`。源码用户先构建匹配的 Harness 版本，再以 `pnpm dsh …` 执行相同命令。Harness 0.1.7-rc.1 应继续使用插件 0.7.0，0.1.5-rc.1 使用 0.6.0，0.1.2-rc.1 使用 0.5.2。
 
 Harness 负责迁移 Session V4 并保留旧代日志；旧版 runtime 无法读取升级后的日志。插件仅消费当前 canonical 事件，不改写存储日志。turn/compaction Trace ID 算法保持原样。会话 TEXT Score ID 包含来源格式版本，避免迁移重排 event seq 后发生身份冲突；以前导出的反馈在迁移回放后可能出现为另一个 Score。旧的双参数 `createDshFeedbackScoreId` API 保留原固定向量。
 
