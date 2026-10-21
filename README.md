@@ -222,12 +222,15 @@ DeepSeek Harness is in developer preview with no compatibility promises; this pl
 | 0.6.0 | 0.1.5-rc.1 |
 | 0.7.0 | 0.1.7-rc.1 |
 | 0.8.0 | 0.2.0-rc.2 |
+| 0.9.0 | 0.2.1-rc.2 |
 
 The separate **Upstream compatibility canary** workflow resolves every `@deepseek-ai/*` dependency to its newest published version. Pull requests and `main` pushes are advisory; the weekly schedule and manual dispatch are strict and run source/test typechecks, unit tests, build, REAL-composition e2e, and package smoke. Failed runs retain the resolved manifest and lockfile for reproduction.
 
-### Upgrading from 0.7.0
+### Upgrading from 0.8.0
 
-Plugin 0.8.0 targets `@deepseek-ai/dsh-*` **0.2.0-rc.2**. Update the bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.8.0`, restart Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.7.0 with Harness 0.1.7-rc.1, 0.6.0 with 0.1.5-rc.1, and 0.5.2 with 0.1.2-rc.1.
+Plugin 0.9.0 targets `@deepseek-ai/dsh-*` **0.2.1-rc.2**. Update the bundle with `dsh plugin --profile web add dsh-plugin-langfuse@0.9.0`, restart Harness with the Langfuse environment variables present, then check `dsh --profile web --dump-config` and `/langfuse status --json`. Source-checkout users run the same commands as `pnpm dsh …` after building the matching Harness revision. Keep plugin 0.8.0 with Harness 0.2.0-rc.2, 0.7.0 with 0.1.7-rc.1, 0.6.0 with 0.1.5-rc.1, and 0.5.2 with 0.1.2-rc.1.
+
+Harness 0.2.1 keeps the Session V4 telemetry and feedback contracts used by this plugin. This release updates the exact dependency pins and test integration for the renamed compatibility result, the JSONL persistence module export, and the bash tool's working-directory service. Local and Cloud composition tests also require the expected bash output and a successful tool outcome.
 
 Harness owns log migration to Session V4 and preserves prior generations; upgraded logs cannot be read by the older runtime. The plugin consumes the current canonical events and does not rewrite stored logs. Turn/compaction Trace ID algorithms remain unchanged. Session TEXT Score IDs include the source format version to prevent collisions when migration renumbers event sequences; an old exported remark may therefore appear as a separate Score after migration/replay. The legacy two-argument `createDshFeedbackScoreId` API retains its old vectors.
 

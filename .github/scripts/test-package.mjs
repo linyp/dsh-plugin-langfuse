@@ -74,7 +74,7 @@ try {
   assert.equal(evaluatePluginCompatibility(installedManifest, {}, runtimeVersion), undefined)
   const oldRuntime = evaluatePluginCompatibility(installedManifest, {}, '0.1.5-rc.1')
   assert.equal(oldRuntime?.exempted, false)
-  assert.equal(Object.keys(oldRuntime.peers).length, 6)
+  assert.equal(Object.keys(oldRuntime.requirements).length, 6)
   const publicApi = await import(pathToFileURL(join(installedRoot, 'lib/index.js')).href)
   assert.equal(typeof publicApi.createDshTurnTraceId, 'function')
   assert.equal(typeof publicApi.FeedbackScoreSink, 'function')

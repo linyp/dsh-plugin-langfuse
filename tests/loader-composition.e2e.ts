@@ -189,6 +189,8 @@ describe('dsh-plugin-langfuse REAL composition', () => {
         const tool = spans.find(span => span.name === 'tool bash')!
         expect(tool.parentSpanId).toBe(generation.spanId)
         expect(attr(tool, 'langfuse.observation.output')).toBeDefined()
+        expect(attr(tool, 'dsh.tool.outcome')).toEqual({ stringValue: 'success' })
+        expect(JSON.stringify(attr(tool, 'langfuse.observation.output'))).toContain('LANGFUSE_TOOL_ROUND_TRIP')
 
         const diagnosticTool = spans.find(span => span.name === 'tool diagnostic')!
         expect(diagnosticTool.parentSpanId).toBe(diagnosticGeneration.spanId)

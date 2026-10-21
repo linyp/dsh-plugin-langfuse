@@ -266,6 +266,8 @@ describe.skipIf(!PUBLIC_KEY || !SECRET_KEY)('Langfuse cloud round trip', () => {
     const requestingStep = rows.find(row => row.traceId === tool!.traceId && row.name === 'step 1')
     expect(requestingStep).toBeDefined()
     expect(tool!.parentObservationId).toBe(requestingStep!.id)
+    expect(otelAttributes(tool)['dsh.tool.outcome']).toBe('success')
+    expect(JSON.stringify(tool!.output)).toContain('LANGFUSE_TOOL_ROUND_TRIP')
 
     // v4 queries filter per observation, so identity must ride every span:
     // each generation/tool row of the observation-first API serves its own

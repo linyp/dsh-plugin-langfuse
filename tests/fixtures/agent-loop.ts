@@ -23,6 +23,7 @@ export interface Config {
 /** Mount the core loop and foreground bash tool under the Loader-owned context. */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   await mountAgentLoopTestDependencies(ctx, {
+    workingDirectory: true,
     systemPrompt: { personaPrefix: config.persona ?? '' },
   })
   await ctx.plugin(SessionTitleService, {
