@@ -24,7 +24,19 @@ dsh web                        # 即 dsh --profile web 的别名
 
 附带的 patch 会禁用 base profile 的 `session-telemetry-otel` 行（telemetry seam 每个 context 只接受一个后端；重复加载会抛错），并在存在 Langfuse key 时以 `FULL` 模式挂载本后端，否则为 `DISABLED`。两个项目密钥都存在时，它还会启用 feedback Score。设置 `LANGFUSE_TELEMETRY_MODE=FEEDBACK_ONLY` 可将共享收窄为反馈门控释放。
 
-bundle 层和环境变量都在启动时读取：安装后必须重启已在运行的实例，且启动 shell 里要带上这些变量。`dsh --profile web --dump-config` 可以不启动就查看组合结果 —— 应出现一个 `# == dsh-plugin-langfuse` 层，它 patch 掉 base 的 telemetry 行并新增 env 驱动模式的 `session-telemetry-langfuse` 行。跑完下一轮对话后，trace 出现在 **`LANGFUSE_HOST` 所指区域**的 Langfuse 控制台 —— 密钥按区域隔离，US 区项目在 EU 控制台上什么都看不到。`dsh plugin --profile web remove dsh-plugin-langfuse` 会同时移除依赖和对应的层。
+bundle 层和环境变量都在启动时读取：安装后必须重启已在运行的实例。启动器也会读取调用目录的 `.env` 与 `$DSH_HOME/.env`（通常为 `~/.dsh/.env`）；之后在界面中选择 workspace 不会加载该目录的 `.env`。`dsh --profile web --dump-config` 可以不启动就查看组合结果 —— 应出现一个 `# == dsh-plugin-langfuse` 层，它 patch 掉 base 的 telemetry 行并新增受管连接 `session-telemetry-langfuse`。跑完下一轮对话后，trace 出现在 **`LANGFUSE_HOST` 所指区域**的 Langfuse 控制台 —— 密钥按区域隔离，US 区项目在 EU 控制台上什么都看不到。`dsh plugin --profile web remove dsh-plugin-langfuse` 会同时移除依赖和对应的层。
+
+### 桌面配置
+
+在 Harness 的 **插件 → dsh-plugin-langfuse** 中，可以填写基础地址、Public Key、Secret Key，选择采集模式并查看本地投递状态。基础地址不要包含 `/api/public`，自建实例支持路径前缀。更换密钥时同时填写两项；留空保留已有密钥对。新用户的表单默认**关闭采集**，显式选择完整追踪或仅反馈并保存后，在重启时启用。
+
+表单将地址、模式和不含机密的凭据引用保存到当前 profile 的 `cordis.patch.yml`。密钥对通过 Harness 凭据提供方保存，默认本地提供方使用仅属主可读的 `~/.dsh/.credentials.yaml` 文件。表单不会改写、迁移 `.env`，也不会向浏览器回读已保存的密钥明文。此提供方使用本地私有文件，并非系统钥匙串。
+
+已有的 `LANGFUSE_HOST`、`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_TELEMETRY_MODE` 优先于表单。对应字段显示来源并锁定；环境只提供一项密钥时会报告缺项，不从另一组保存的凭据补齐。已有环境公钥在未设置 `LANGFUSE_TELEMETRY_MODE` 时仍沿用原来的 `FULL` 默认值。显式的高级 Cordis 后端覆写继续保留原语义，表单相应变为只读。
+
+**保存**不会切换本次运行的连接，需要重启 Harness 才生效。页面分别显示已保存配置、本次运行配置和待重启状态。**测试连接**只发起只读的项目鉴权请求并显示项目名称，不保存配置，也不上传测试 Trace；鉴权成功与实际 Trace / Score 投递结果分别展示。
+
+**停止采集并清除已保存密钥**会先保存关闭状态，再停止新采集、排空本次运行后端，最后删除当前 profile 的 Langfuse 凭据记录。它不删除环境凭据或其他 profile 的凭据。旧运行连接可能仍需要旧记录，因此更换密钥后会保留旧记录，清除操作也会移除这些记录。
 
 也可以作为显式 `cordis.yml` 行挂载：
 
@@ -61,6 +73,7 @@ bundle 层和环境变量都在启动时读取：安装后必须重启已在运�
 
 | 字段 | 含义 |
 |---|---|
+| `connection` | bundle 管理的桌面配置，按 profile 保存。程序化部署可省略它，继续直接提供 `mode`、`exporter` 和 `auth`。 |
 | `mode` | `FULL` 实时导出每个会话；`FEEDBACK_ONLY` 仅在用户记录反馈时重放并导出 canonical 会话日志；`DISABLED`（默认）不构造任何东西，没有数据离开进程。FULL 是本插件的持续追踪模式；Harness 0.2.0 官方 OTLP-logs 后端仅提供 FEEDBACK_ONLY 和 DISABLED。 |
 | `exporter` | 完整的 `OTLPExporterNodeConfigBase` 对象，传给 OTLP/HTTP trace exporter。非 `DISABLED` 模式下 `url` 必填，且必须是**完整的 traces 路径**（`…/api/public/otel/v1/traces`）。插件默认附带 `x-langfuse-ingestion-version: 4` 请求头——缺少它新 span 不会实时进入 Langfuse 的 v4 数据模型。无论显式条目来自普通 `exporter.headers` 对象还是 `HeadersFactory` 的返回值，均按任意大小写识别并优先采用。 |
 | `auth` | Langfuse 项目密钥对，转换为端点的 Basic-auth 请求头。与显式的 `exporter.headers` authorization 互斥；上传模式要求两者恰好提供其一。 |

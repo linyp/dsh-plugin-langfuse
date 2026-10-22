@@ -5,3 +5,4 @@ otlp-captures.json
 *.log
 .env
 docs/
+output/

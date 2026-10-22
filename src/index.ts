@@ -15,7 +15,9 @@
 
 import { createRequire } from 'node:module'
 import z from '@deepseek-ai/schemastery'
-import type { Context } from '@deepseek-ai/cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
+import type { Volatile } from '@deepseek-ai/cosmokit'
+import type { ConnectionSettings } from './connection.ts'
 import type {} from '@deepseek-ai/dsh-command-feedback'
 import type {} from '@deepseek-ai/dsh-commands'
 import {
@@ -157,6 +159,8 @@ function sharingStatusFor(mode: LangfuseTelemetryMode): SessionTelemetrySharingS
  * `DISABLED` reads neither.
  */
 export interface Config {
+  /** Managed desktop connection. Absent in the original programmatic API. */
+  connection?: Volatile<ConnectionSettings | undefined>
   /** Sharing policy; defaults to local-only `DISABLED` behavior. */
   mode?: LangfuseTelemetryMode
   /**
@@ -232,6 +236,11 @@ export interface Config {
  * the same field-specific errors.
  */
 export const Config: z<Config> = z.object({
+  connection: z.object({
+    baseUrl: z.string().default('https://cloud.langfuse.com'),
+    mode: z.union(['DISABLED', 'FEEDBACK_ONLY', 'FULL']).default('DISABLED'),
+    credentialId: z.string().default(''),
+  }).volatile(),
   mode: z.union(Object.values(LangfuseTelemetryMode)).default(DEFAULT_TELEMETRY_MODE),
   exporter: z.any(),
   auth: z.any(),
@@ -284,17 +293,41 @@ export class LangfuseSessionTelemetryBackend extends SessionTelemetryBackend {
   static inject = ['sessions']
   static Config = Config
 
-  private readonly directEmit: SessionTelemetrySink['emit']
-  private readonly telemetryPipeline: LangfuseTelemetryPipeline | undefined
-  private readonly healthTracker: TelemetryHealthTracker
-  private readonly shutdownTimeoutMillis: number
-  override readonly sharing: SessionTelemetrySharingStatus
+  private directEmit: SessionTelemetrySink['emit'] = DROP_RECORD
+  private telemetryPipeline: LangfuseTelemetryPipeline | undefined
+  private healthTracker = new TelemetryHealthTracker({ enabled: false, scoresEnabled: false })
+  private shutdownTimeoutMillis = DEFAULT_SHUTDOWN_TIMEOUT_MILLIS
+  private managedSetup?: () => Promise<void>
+  private sharingValue: SessionTelemetrySharingStatus = 'disabled'
+  override get sharing(): SessionTelemetrySharingStatus { return this.sharingValue }
 
   constructor(ctx: Context, config: Config) {
+    super(ctx)
+    installLangfuseStatusCommand(ctx, this, version)
+    const raw = (ctx.fiber._config ?? config) as Record<string, unknown>
+    if (Object.hasOwn(raw, 'connection') && config.connection?.get() !== undefined) {
+      this.managedSetup = async () => {
+        const { installConnectionSetup } = await import('./setup.ts')
+        await installConnectionSetup(ctx, config, raw ?? {}, {
+          start: resolved => this.initialize(ctx, resolved),
+          stop: async () => { this.directEmit = DROP_RECORD; this.sharingValue = 'disabled'; await this.shutdown() },
+          status: () => this.status(),
+          sharing: () => this.sharing,
+        })
+      }
+    } else {
+      this.initialize(ctx, config)
+    }
+  }
+
+  async [Service.init](): Promise<void> {
+    await this.managedSetup?.()
+  }
+
+  private initialize(ctx: Context, config: Config): void {
     const mode = resolveMode(config.mode)
     const health = validateHealth(config)
-    super(ctx)
-    this.sharing = sharingStatusFor(mode)
+    this.sharingValue = sharingStatusFor(mode)
     if (mode === LangfuseTelemetryMode.DISABLED) {
       this.healthTracker = new TelemetryHealthTracker({ enabled: false, scoresEnabled: false })
       this.directEmit = DROP_RECORD
@@ -303,7 +336,6 @@ export class LangfuseSessionTelemetryBackend extends SessionTelemetryBackend {
       ctx.on('session/event', (session, event) => {
         if (isOwnFeedback(session, event)) ctx.logger.warn(DISABLED_FEEDBACK_WARNING)
       })
-      installLangfuseStatusCommand(ctx, this, version)
       return
     }
 
@@ -398,7 +430,6 @@ export class LangfuseSessionTelemetryBackend extends SessionTelemetryBackend {
     }
     this.directEmit = mode === LangfuseTelemetryMode.FULL ? enqueue : DROP_RECORD
     installCapture(ctx, backend, mode === LangfuseTelemetryMode.FULL, NON_CANONICAL_FEEDBACK_WARNING)
-    installLangfuseStatusCommand(ctx, this, version)
   }
 
   /**

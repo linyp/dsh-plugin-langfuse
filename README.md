@@ -24,7 +24,19 @@ dsh web                        # alias for: dsh --profile web
 
 The bundled patch disables the base profile's `session-telemetry-otel` row (the telemetry seam accepts exactly one backend per context; a duplicate load throws) and mounts this backend in `FULL` mode when a Langfuse key is present, `DISABLED` otherwise. It also enables feedback Scores when both project keys are present. `LANGFUSE_TELEMETRY_MODE=FEEDBACK_ONLY` narrows sharing to feedback-gated release.
 
-Both the bundle layer and the env vars are read at boot: an already-running instance must be restarted after installing, from a shell that has the variables set. `dsh --profile web --dump-config` shows the composed result without booting — a `# == dsh-plugin-langfuse` layer that patches the base telemetry row and adds `session-telemetry-langfuse` with its env-driven mode. After the next turn, traces appear in the Langfuse console **of the region `LANGFUSE_HOST` points at** — keys are region-scoped, so a US project shows nothing on the EU console. `dsh plugin --profile web remove dsh-plugin-langfuse` removes both the dependency and the layer.
+Both the bundle layer and the env vars are read at boot: restart an already-running instance after installing. The launcher also reads its invocation directory's `.env` and `$DSH_HOME/.env` (normally `~/.dsh/.env`); selecting a workspace later does not load that workspace's `.env`. `dsh --profile web --dump-config` shows a `# == dsh-plugin-langfuse` layer that patches the base telemetry row and adds the managed `session-telemetry-langfuse` connection. After the next turn, traces appear in the Langfuse console **of the region `LANGFUSE_HOST` points at** — keys are region-scoped, so a US project shows nothing on the EU console. `dsh plugin --profile web remove dsh-plugin-langfuse` removes both the dependency and the layer.
+
+### Desktop configuration
+
+In Harness **Plugins → dsh-plugin-langfuse**, the bundle provides a connection form for the base URL, Public Key, Secret Key, collection mode, and local delivery status. Use a base URL without `/api/public`; self-hosted path prefixes are supported. Enter both keys when replacing credentials; leaving them blank preserves the existing pair. New form configurations default to **Disabled**. Choosing Full tracing or Feedback only and saving is an explicit decision to enable collection after restart.
+
+The form stores its address, mode, and opaque credential reference in the current profile's `cordis.patch.yml`. It stores the credential pair through Harness's credential provider; the default local provider uses the owner-only `~/.dsh/.credentials.yaml` file. It never edits or migrates `.env`, and never reads saved key values back to the browser. This provider is a local private file, not an OS keychain.
+
+Existing `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, and `LANGFUSE_TELEMETRY_MODE` take precedence over the form. Environment-owned fields are locked and show their source. A partial environment key pair is reported as incomplete rather than mixed with saved credentials. Existing environment public keys retain the previous `FULL` default unless `LANGFUSE_TELEMETRY_MODE` is set. Explicit advanced Cordis backend overrides keep their original meaning and make the form read-only.
+
+**Save** does not switch the running connection: restart Harness to apply it. The page distinguishes the saved configuration, the current process, and whether a restart is pending. **Test connection** makes a read-only project authentication request and shows the project identity; it neither saves settings nor emits a test Trace. Authentication success is separate from the actual Trace and Score delivery counters.
+
+**Stop collection and clear saved keys** first persists a disabled connection, stops new collection, drains the running backend, and then deletes this profile's saved Langfuse credential records. It does not remove environment credentials or other profiles' credentials. Old records remain available while the old running connection may still need them; clearing removes those records as well.
 
 Or as an explicit `cordis.yml` row:
 
@@ -61,6 +73,7 @@ Or as an explicit `cordis.yml` row:
 
 | Field | Meaning |
 |---|---|
+| `connection` | Bundle-managed, profile-scoped desktop configuration. Ordinary programmatic deployments can omit it and continue using `mode`, `exporter`, and `auth` directly. |
 | `mode` | `FULL` exports every session live; `FEEDBACK_ONLY` replays and exports the canonical session log only when the user records feedback; `DISABLED` (default) constructs nothing and nothing leaves the process. FULL is this plugin's continuous tracing mode; Harness 0.2.0's official OTLP-logs backend offers FEEDBACK_ONLY and DISABLED. |
 | `exporter` | The complete `OTLPExporterNodeConfigBase` object, passed to the OTLP/HTTP trace exporter. `url` is required outside `DISABLED` and must be the **full traces path** (`…/api/public/otel/v1/traces`). The plugin defaults an `x-langfuse-ingestion-version: 4` header — without it new spans do not land on Langfuse's v4 data model in real time. An explicit entry (any casing) wins, whether supplied in a plain `exporter.headers` object or returned by a `HeadersFactory`. |
 | `auth` | Langfuse project key pair, turned into the endpoint's Basic-auth header. Mutually exclusive with an explicit `exporter.headers` authorization; uploading modes require exactly one of the two. |
